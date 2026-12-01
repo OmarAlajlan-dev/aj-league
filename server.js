@@ -20,10 +20,109 @@ const mimeTypes = {
 // In-memory TTL cache for fixed-allowlist Fantasy Premier League API endpoints
 const fplCache = new Map();
 
-async function fetchUpstreamFplJson(cacheKey, upstreamUrl, ttlMs, forceRefresh = false) {
+function compactBootstrapJson(boot) {
+  return JSON.stringify({
+    teams: (boot.teams || []).map(t => ({
+      id: Number(t.id),
+      code: Number(t.code || 0),
+      name: String(t.name || ''),
+      short_name: String(t.short_name || ''),
+      strength: Number(t.strength || 3)
+    })),
+    events: (boot.events || []).map(e => ({
+      id: Number(e.id),
+      name: String(e.name || ''),
+      deadline_time: e.deadline_time || null,
+      finished: Boolean(e.finished),
+      is_current: Boolean(e.is_current),
+      is_next: Boolean(e.is_next)
+    })),
+    elements: (boot.elements || []).map(el => ({
+      id: Number(el.id),
+      web_name: String(el.web_name || ''),
+      first_name: String(el.first_name || ''),
+      second_name: String(el.second_name || ''),
+      team: Number(el.team),
+      team_code: Number(el.team_code || 0),
+      element_type: Number(el.element_type || 3),
+      now_cost: Number(el.now_cost || 45),
+      total_points: Number(el.total_points || 0),
+      event_points: Number(el.event_points || 0),
+      minutes: Number(el.minutes || 0),
+      status: String(el.status || 'a'),
+      chance_of_playing_next_round: el.chance_of_playing_next_round ?? null,
+      news: String(el.news || ''),
+      expected_goals: String(el.expected_goals ?? '0'),
+      expected_assists: String(el.expected_assists ?? '0'),
+      expected_goal_involvements: String(el.expected_goal_involvements ?? '0'),
+      expected_goals_conceded: String(el.expected_goals_conceded ?? '0'),
+      goals_scored: Number(el.goals_scored || 0),
+      assists: Number(el.assists || 0),
+      clean_sheets: Number(el.clean_sheets || 0)
+    }))
+  });
+}
+
+function compactFixturesJson(fixs) {
+  const statKeep = new Set(['goals_scored', 'own_goals', 'assists', 'bonus', 'bps', 'defensive_contribution']);
+  return JSON.stringify((fixs || []).map(f => ({
+    id: Number(f.id),
+    event: f.event ?? null,
+    kickoff_time: f.kickoff_time || null,
+    team_h: Number(f.team_h),
+    team_a: Number(f.team_a),
+    team_h_score: f.team_h_score ?? null,
+    team_a_score: f.team_a_score ?? null,
+    started: Boolean(f.started),
+    finished: Boolean(f.finished),
+    finished_provisional: Boolean(f.finished_provisional),
+    minutes: Number(f.minutes || 0),
+    team_h_difficulty: Number(f.team_h_difficulty || 3),
+    team_a_difficulty: Number(f.team_a_difficulty || 3),
+    stats: (Array.isArray(f.stats) ? f.stats : [])
+      .filter(s => s && statKeep.has(s.identifier))
+      .map(s => ({
+        identifier: String(s.identifier),
+        h: Array.isArray(s.h) ? s.h : [],
+        a: Array.isArray(s.a) ? s.a : []
+      }))
+  })));
+}
+
+function compactLiveJson(liveData) {
+  const active = (liveData?.elements || [])
+    .filter(el => {
+      const s = el?.stats || {};
+      return Number(s.minutes || 0) > 0 || Number(s.total_points || 0) !== 0;
+    })
+    .map(el => {
+      const s = el.stats || {};
+      return {
+        id: Number(el.id),
+        stats: {
+          minutes: Number(s.minutes || 0),
+          total_points: Number(s.total_points || 0),
+          goals_scored: Number(s.goals_scored || 0),
+          assists: Number(s.assists || 0),
+          clean_sheets: Number(s.clean_sheets || 0),
+          saves: Number(s.saves || 0),
+          bonus: Number(s.bonus || 0),
+          bps: Number(s.bps || 0),
+          defensive_contribution: Number(s.defensive_contribution || 0)
+        }
+      };
+    });
+  return JSON.stringify({ elements: active });
+}
+
+async function fetchUpstreamFplJson(cacheKey, upstreamUrl, ttlMs, forceRefresh = false, { compact = false, compactBuilder = null } = {}) {
   const now = Date.now();
   const cached = fplCache.get(cacheKey);
   if (!forceRefresh && cached && now - cached.fetchedAt < ttlMs) {
+    if (compact && compactBuilder) {
+      if (!cached.compactPayload) cached.compactPayload = compactBuilder(JSON.parse(cached.payload));
+      return cached.compactPayload;
+    }
     return cached.payload;
   }
 
@@ -41,12 +140,13 @@ async function fetchUpstreamFplJson(cacheKey, upstreamUrl, ttlMs, forceRefresh =
     }
 
     const payload = await upstreamRes.text();
-    // Validate JSON before caching
-    JSON.parse(payload);
-    fplCache.set(cacheKey, { payload, fetchedAt: now });
-    return payload;
+    const parsed = JSON.parse(payload);
+    const compactPayload = compactBuilder ? compactBuilder(parsed) : null;
+    fplCache.set(cacheKey, { payload, compactPayload, fetchedAt: now });
+    return (compact && compactPayload) ? compactPayload : payload;
   } catch (err) {
     if (cached) {
+      if (compact && cached.compactPayload) return cached.compactPayload;
       return cached.payload;
     }
     throw err;
@@ -85,12 +185,14 @@ http.createServer(async (req, res) => {
 
   if (req.method === 'GET' && cleanPath === '/api/fpl/bootstrap') {
     const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
+    const compact = reqUrl.searchParams.get('compact') === '1';
     try {
       const jsonText = await fetchUpstreamFplJson(
         'bootstrap',
         'https://fantasy.premierleague.com/api/bootstrap-static/',
         5 * 60 * 1000,
-        forceRefresh
+        forceRefresh,
+        { compact, compactBuilder: compactBootstrapJson }
       );
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -111,6 +213,7 @@ http.createServer(async (req, res) => {
   if (req.method === 'GET' && cleanPath === '/api/fpl/fixtures') {
     const eventParam = reqUrl.searchParams.get('event');
     const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
+    const compact = reqUrl.searchParams.get('compact') === '1';
     let upstreamUrl = 'https://fantasy.premierleague.com/api/fixtures/';
     let cacheKey = 'fixtures_all';
 
@@ -128,7 +231,13 @@ http.createServer(async (req, res) => {
     }
 
     try {
-      const jsonText = await fetchUpstreamFplJson(cacheKey, upstreamUrl, 45 * 1000, forceRefresh);
+      const jsonText = await fetchUpstreamFplJson(
+        cacheKey,
+        upstreamUrl,
+        45 * 1000,
+        forceRefresh,
+        { compact, compactBuilder: compactFixturesJson }
+      );
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
@@ -149,11 +258,18 @@ http.createServer(async (req, res) => {
   if (req.method === 'GET' && liveMatch) {
     const gwNum = liveMatch[1];
     const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
+    const compact = reqUrl.searchParams.get('compact') === '1';
     const upstreamUrl = `https://fantasy.premierleague.com/api/event/${gwNum}/live/`;
     const cacheKey = `event_live_${gwNum}`;
 
     try {
-      const jsonText = await fetchUpstreamFplJson(cacheKey, upstreamUrl, 30 * 1000, forceRefresh);
+      const jsonText = await fetchUpstreamFplJson(
+        cacheKey,
+        upstreamUrl,
+        30 * 1000,
+        forceRefresh,
+        { compact, compactBuilder: compactLiveJson }
+      );
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
