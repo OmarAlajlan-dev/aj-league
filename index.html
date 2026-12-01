@@ -95,14 +95,23 @@
             -webkit-tap-highlight-color: transparent;
         }
 
-        html, body {
+        html {
             font-family: 'Readex Pro', sans-serif;
             background-color: rgb(var(--ios-bg));
             color: #f8fafc;
-            overflow-x: hidden;
+            margin: 0;
+            padding: 0;
+            overflow-x: clip;
+        }
+
+        body {
+            font-family: 'Readex Pro', sans-serif;
+            background-color: rgb(var(--ios-bg));
+            color: #f8fafc;
+            margin: 0;
+            padding: 0 0 calc(82px + var(--safe-bottom)) 0;
+            overflow-x: clip;
             min-height: 100vh;
-            padding-top: var(--safe-top);
-            padding-bottom: calc(82px + var(--safe-bottom));
             transition: background-color 0.2s ease, color 0.2s ease;
         }
 
@@ -124,7 +133,7 @@
             background: rgba(11, 14, 20, 0.96);
             backdrop-filter: blur(18px);
             -webkit-backdrop-filter: blur(18px);
-            padding-top: max(12px, var(--safe-top));
+            padding-top: max(10px, var(--safe-top));
         }
 
         html.light .ios-header {
