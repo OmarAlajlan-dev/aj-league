@@ -46,6 +46,14 @@ service cloud.firestore {
         get(/databases/$(database)/documents/leagues/$(leagueId)).data.ownerUid == request.auth.uid;
     }
 
+    function isBeforeGwDeadline(leagueId, gwId) {
+      return exists(/databases/$(database)/documents/leagues/$(leagueId)/gameweeks/$(gwId)) && (
+        !('deadlineAt' in get(/databases/$(database)/documents/leagues/$(leagueId)/gameweeks/$(gwId)).data) ||
+        get(/databases/$(database)/documents/leagues/$(leagueId)/gameweeks/$(gwId)).data.deadlineAt == null ||
+        request.time < get(/databases/$(database)/documents/leagues/$(leagueId)/gameweeks/$(gwId)).data.deadlineAt
+      );
+    }
+
     function isValidActorUid(uidVal) {
       return uidVal is string && uidVal.size() >= 1 && uidVal.size() <= 128 && (
         (isSignedIn() && uidVal == request.auth.uid) ||
@@ -59,6 +67,10 @@ service cloud.firestore {
 
     function isNullableScore(val) {
       return val == null || (val is int && val >= 0 && val <= 20);
+    }
+
+    function isNullableFantasyPoints(val) {
+      return val == null || (val is int && val >= -50 && val <= 500);
     }
 
     // ==================== ENTITY VALIDATION BLUEPRINTS ====================
@@ -91,10 +103,11 @@ service cloud.firestore {
           'number', 'name', 'isPublicLeague', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'number', 'name', 'isPublicLeague', 'createdByUid', 'createdAt', 'updatedAt'
+          'number', 'name', 'deadlineAt', 'isPublicLeague', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.number is int && data.number >= 1 && data.number <= 38 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        (!('deadlineAt' in data) || data.deadlineAt == null || data.deadlineAt is timestamp) &&
         data.isPublicLeague is bool &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -145,6 +158,38 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidFantasySquad(data) {
+      return data.keys().hasAll([
+          'gwId', 'predictorName', 'budgetCap', 'totalCost',
+          'playerIds', 'playerMeta', 'captainId', 'viceCaptainId',
+          'lockedPoints', 'pointsStatus', 'isPublicLeague',
+          'authorUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'gwId', 'predictorName', 'budgetCap', 'totalCost',
+          'playerIds', 'playerMeta', 'captainId', 'viceCaptainId',
+          'lockedPoints', 'pointsStatus', 'isPublicLeague',
+          'authorUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidGwId(data.gwId) &&
+        data.predictorName is string && data.predictorName.size() >= 1 && data.predictorName.size() <= 60 &&
+        data.budgetCap is int && data.budgetCap == 1000 &&
+        data.totalCost is int && data.totalCost >= 400 && data.totalCost <= 1000 &&
+        data.playerIds is list && data.playerIds.size() == 15 &&
+        data.playerIds[0] is int && data.playerIds[14] is int &&
+        data.playerMeta is map && data.playerMeta.size() == 15 &&
+        data.captainId is int && data.captainId > 0 && data.captainId in data.playerIds &&
+        data.viceCaptainId is int && data.viceCaptainId > 0 && data.viceCaptainId in data.playerIds &&
+        data.viceCaptainId != data.captainId &&
+        isNullableFantasyPoints(data.lockedPoints) &&
+        data.pointsStatus is string && data.pointsStatus in ['pending', 'live', 'final'] &&
+        data.pointsStatus.size() >= 4 && data.pointsStatus.size() <= 16 &&
+        data.isPublicLeague is bool &&
+        isValidActorUid(data.authorUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // ==================== CONNECTION HEALTH CHECK ====================
     match /test/connection {
       allow get: if true;
@@ -160,7 +205,8 @@ service cloud.firestore {
       allow get: if isValidId(leagueId) && (resource == null || existing().isPublicLeague == true || (isVerifiedUser() && existing().ownerUid == request.auth.uid) || isAdmin());
       allow list: if existing().isPublicLeague == true;
 
-      allow create: if isValidId(leagueId) &&
+      allow create: if isAdmin() &&
+        isValidId(leagueId) &&
         isValidLeague(incoming()) &&
         isValidActorUid(incoming().ownerUid) &&
         incoming().isPublicLeague == true &&
@@ -174,22 +220,24 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().isPublicLeague == existing().isPublicLeague && (
           isAdmin() ||
-          (isVerifiedUser() && existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'season', 'activeGwId', 'predictors', 'whatsappUseArabicDigits', 'whatsappIncludeDates', 'updatedAt'
-          ])) ||
-          (existing().isPublicLeague == true && incoming().diff(existing()).affectedKeys().hasOnly([
-            'activeGwId', 'predictors', 'whatsappUseArabicDigits', 'whatsappIncludeDates', 'updatedAt'
-          ]))
+          isLeagueOwner(leagueId) ||
+          (existing().isPublicLeague == true &&
+            incoming().predictors.size() >= existing().predictors.size() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'predictors', 'whatsappUseArabicDigits', 'whatsappIncludeDates', 'updatedAt'
+            ])
+          )
         );
 
-      allow delete: if isVerifiedUser() && isValidId(leagueId) && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow delete: if isValidId(leagueId) && (isAdmin() || isLeagueOwner(leagueId));
 
       // ==================== GAMEWEEKS ====================
       match /gameweeks/{gwId} {
         allow get: if isValidId(leagueId) && isValidId(gwId) && (resource == null || existing().isPublicLeague == true);
         allow list: if existing().isPublicLeague == true;
 
-        allow create: if isValidId(leagueId) &&
+        allow create: if isAdmin() &&
+          isValidId(leagueId) &&
           isValidGwId(gwId) &&
           isValidGameweek(incoming()) &&
           isValidActorUid(incoming().createdByUid) &&
@@ -198,21 +246,17 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           isLeaguePublic(leagueId);
 
-        allow update: if isValidId(leagueId) &&
+        allow update: if isAdmin() &&
+          isValidId(leagueId) &&
           isValidGwId(gwId) &&
           isValidGameweek(incoming()) &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().isPublicLeague == existing().isPublicLeague &&
-          isLeaguePublic(leagueId) && (
-            isAdmin() ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['number', 'name', 'updatedAt'])
-          );
+          isLeaguePublic(leagueId);
 
-        allow delete: if isVerifiedUser() && isValidId(leagueId) && isValidGwId(gwId) && (
-          isAdmin() || isLeagueOwner(leagueId) || existing().createdByUid == request.auth.uid
-        );
+        allow delete: if isAdmin() && isValidId(leagueId) && isValidGwId(gwId);
       }
 
       // ==================== FIXTURES ====================
@@ -220,7 +264,8 @@ service cloud.firestore {
         allow get: if isValidId(leagueId) && isValidId(fixtureId) && (resource == null || existing().isPublicLeague == true);
         allow list: if existing().isPublicLeague == true;
 
-        allow create: if isValidId(leagueId) &&
+        allow create: if isAdmin() &&
+          isValidId(leagueId) &&
           isValidId(fixtureId) &&
           isValidFixture(incoming()) &&
           isValidActorUid(incoming().updatedByUid) &&
@@ -230,7 +275,8 @@ service cloud.firestore {
           isLeaguePublic(leagueId) &&
           existsAfter(/databases/$(database)/documents/leagues/$(leagueId)/gameweeks/$(incoming().gwId));
 
-        allow update: if isValidId(leagueId) &&
+        allow update: if isAdmin() &&
+          isValidId(leagueId) &&
           isValidId(fixtureId) &&
           isValidFixture(incoming()) &&
           incoming().gwId == existing().gwId &&
@@ -238,15 +284,9 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           incoming().isPublicLeague == existing().isPublicLeague &&
           isValidActorUid(incoming().updatedByUid) &&
-          isLeaguePublic(leagueId) && (
-            isAdmin() ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['actualA', 'actualB', 'updatedByUid', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['kickoffISO', 'orderIndex', 'teamA', 'teamB', 'actualA', 'actualB', 'updatedByUid', 'updatedAt'])
-          );
+          isLeaguePublic(leagueId);
 
-        allow delete: if isVerifiedUser() && isValidId(leagueId) && isValidId(fixtureId) && (
-          isAdmin() || isLeagueOwner(leagueId)
-        );
+        allow delete: if isAdmin() && isValidId(leagueId) && isValidId(fixtureId);
       }
 
       // ==================== PREDICTIONS ====================
@@ -261,7 +301,10 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           isLeaguePublic(leagueId) &&
-          existsAfter(/databases/$(database)/documents/leagues/$(leagueId)/fixtures/$(incoming().fixtureId));
+          existsAfter(/databases/$(database)/documents/leagues/$(leagueId)/fixtures/$(incoming().fixtureId)) && (
+            isAdmin() ||
+            isBeforeGwDeadline(leagueId, incoming().gwId)
+          );
 
         allow update: if isValidId(leagueId) &&
           isValidId(predictionId) &&
@@ -274,12 +317,52 @@ service cloud.firestore {
           incoming().isPublicLeague == existing().isPublicLeague &&
           isLeaguePublic(leagueId) && (
             isAdmin() ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['scoreA', 'scoreB', 'winnerLabel', 'note', 'authorUid', 'updatedAt'])
+            (
+              isBeforeGwDeadline(leagueId, incoming().gwId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'scoreA', 'scoreB', 'winnerLabel', 'note', 'authorUid', 'updatedAt'
+              ])
+            )
           );
 
         allow delete: if isValidId(leagueId) && isValidId(predictionId) && (
-          isAdmin() || isLeagueOwner(leagueId) || existing().isPublicLeague == true
+          isAdmin() || isLeagueOwner(leagueId)
         );
+      }
+
+      // ==================== FANTASY FREE HIT SQUADS ====================
+      match /fantasySquads/{squadId} {
+        allow get: if isValidId(leagueId) && isValidId(squadId) && (resource == null || existing().isPublicLeague == true);
+        allow list: if existing().isPublicLeague == true;
+
+        allow create: if isValidId(leagueId) &&
+          isValidId(squadId) &&
+          isValidFantasySquad(incoming()) &&
+          incoming().isPublicLeague == true &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isLeaguePublic(leagueId) &&
+          existsAfter(/databases/$(database)/documents/leagues/$(leagueId)/gameweeks/$(incoming().gwId)) && (
+            isAdmin() ||
+            (
+              isBeforeGwDeadline(leagueId, incoming().gwId) &&
+              incoming().lockedPoints == null &&
+              incoming().pointsStatus == 'pending'
+            )
+          );
+
+        allow update: if isAdmin() &&
+          isValidId(leagueId) &&
+          isValidId(squadId) &&
+          isValidFantasySquad(incoming()) &&
+          incoming().gwId == existing().gwId &&
+          incoming().predictorName == existing().predictorName &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().isPublicLeague == existing().isPublicLeague &&
+          isLeaguePublic(leagueId);
+
+        allow delete: if isAdmin() && isValidId(leagueId) && isValidId(squadId);
       }
     }
   }
