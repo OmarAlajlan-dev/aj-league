@@ -12,6 +12,11 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCacheId(cacheId) {
+      return cacheId is string && cacheId.size() >= 8 && cacheId.size() <= 32 &&
+        cacheId.matches('^(bootstrap|fixtures|live_gw([1-9]|[12][0-9]|3[0-8]))$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -71,6 +76,10 @@ service cloud.firestore {
 
     function isNullableFantasyPoints(val) {
       return val == null || (val is int && val >= -50 && val <= 500);
+    }
+
+    function isNullableGwNumber(val) {
+      return val == null || (val is int && val >= 1 && val <= 38);
     }
 
     // ==================== ENTITY VALIDATION BLUEPRINTS ====================
@@ -186,6 +195,52 @@ service cloud.firestore {
         data.pointsStatus.size() >= 4 && data.pointsStatus.size() <= 16 &&
         data.isPublicLeague is bool &&
         isValidActorUid(data.authorUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFplCachePayload(kind, p) {
+      return p is map && (
+        (
+          kind == 'bootstrap' &&
+          p.keys().hasAll(['teams', 'events', 'elements']) &&
+          p.keys().hasOnly(['teams', 'events', 'elements']) &&
+          p.teams is list && p.teams.size() >= 1 && p.teams.size() <= 30 && p.teams[0] is map &&
+          p.events is list && p.events.size() >= 1 && p.events.size() <= 40 && p.events[0] is map &&
+          p.elements is list && p.elements.size() >= 1 && p.elements.size() <= 1000 && p.elements[0] is map
+        ) ||
+        (
+          kind == 'fixtures' &&
+          p.keys().hasAll(['fixtures']) &&
+          p.keys().hasOnly(['fixtures']) &&
+          p.fixtures is list && p.fixtures.size() >= 1 && p.fixtures.size() <= 420 && p.fixtures[0] is map
+        ) ||
+        (
+          kind == 'live' &&
+          p.keys().hasAll(['elements']) &&
+          p.keys().hasOnly(['elements']) &&
+          p.elements is list && p.elements.size() <= 1000 &&
+          (p.elements.size() == 0 || p.elements[0] is map)
+        )
+      );
+    }
+
+    function isValidFplCache(data) {
+      return data.keys().hasAll([
+          'kind', 'gwNumber', 'syncedAtMs', 'payload',
+          'isPublicLeague', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'kind', 'gwNumber', 'syncedAtMs', 'payload',
+          'isPublicLeague', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.kind is string && data.kind.size() >= 4 && data.kind.size() <= 12 &&
+        data.kind in ['bootstrap', 'fixtures', 'live'] &&
+        isNullableGwNumber(data.gwNumber) &&
+        data.syncedAtMs is int && data.syncedAtMs > 0 &&
+        isValidFplCachePayload(data.kind, data.payload) &&
+        data.isPublicLeague is bool &&
+        isValidActorUid(data.updatedByUid) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -363,6 +418,40 @@ service cloud.firestore {
           isLeaguePublic(leagueId);
 
         allow delete: if isAdmin() && isValidId(leagueId) && isValidId(squadId);
+      }
+
+      // ==================== SHARED LIVE FPL API CACHE ====================
+      match /fplCache/{cacheId} {
+        allow get: if isValidId(leagueId) && isValidCacheId(cacheId) && (resource == null || existing().isPublicLeague == true);
+        allow list: if existing().isPublicLeague == true;
+
+        allow create: if isValidId(leagueId) &&
+          isValidCacheId(cacheId) &&
+          isValidFplCache(incoming()) &&
+          incoming().isPublicLeague == true &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isLeaguePublic(leagueId);
+
+        allow update: if isValidId(leagueId) &&
+          isValidCacheId(cacheId) &&
+          isValidFplCache(incoming()) &&
+          incoming().kind == existing().kind &&
+          incoming().gwNumber == existing().gwNumber &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().isPublicLeague == existing().isPublicLeague &&
+          isLeaguePublic(leagueId) && (
+            isAdmin() ||
+            (
+              incoming().syncedAtMs >= existing().syncedAtMs &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'payload', 'syncedAtMs', 'updatedByUid', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isAdmin() && isValidId(leagueId) && isValidCacheId(cacheId);
       }
     }
   }

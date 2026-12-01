@@ -201,5 +201,27 @@ export const DIRTY_DOZEN_CASES = [
       authorUid: 'guest_bad'
     },
     expected: 'PERMISSION_DENIED'
+  },
+  {
+    name: '17. FplCache invalid document ID or shadow field injection is denied',
+    path: 'leagues/aj_league_26_27/fplCache/evil_doc',
+    auth: null,
+    payload: {
+      kind: 'bootstrap',
+      gwNumber: null,
+      syncedAtMs: 1796120000000,
+      payload: { teams: [{}], events: [{}], elements: [{}], ghost: true },
+      isPublicLeague: true,
+      updatedByUid: 'guest_actor'
+    },
+    expected: 'PERMISSION_DENIED'
+  },
+  {
+    name: '18. Non-admin FplCache delete is denied',
+    path: 'leagues/aj_league_26_27/fplCache/bootstrap',
+    auth: null,
+    operation: 'delete',
+    payload: null,
+    expected: 'PERMISSION_DENIED'
   }
 ];

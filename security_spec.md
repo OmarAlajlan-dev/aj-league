@@ -34,4 +34,6 @@
 13. **Post-Deadline Prediction Write by Non-Admin**: Creating or updating a `Prediction` when `request.time >= gameweeks/{gwId}.deadlineAt` without `isAdmin()` -> DENIED.
 14. **Non-Admin Prediction Deletion / Gameweek Creation**: Deleting a `Prediction` or creating/updating a `Gameweek` without `isAdmin()` -> DENIED.
 15. **Non-Admin FantasySquad Edit / Re-submission / Points Tampering**: Updating or deleting an already-submitted `FantasySquad` without `isAdmin()`, or creating a `FantasySquad` with `totalCost > 1000`, `lockedPoints != null`, or post-deadline without `isAdmin()` -> DENIED.
+16. **FplCache Invalid Cache ID or Shadow Field**: Writing `/leagues/aj_league_26_27/fplCache/arbitrary_doc` or injecting extra fields outside `payload/syncedAtMs/updatedByUid/updatedAt` -> DENIED.
+17. **FplCache Stale Timestamp Rollback or Non-Admin Delete**: Updating `FplCache` with `syncedAtMs < existing().syncedAtMs` or deleting `FplCache` without `isAdmin()` -> DENIED.
 

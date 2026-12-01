@@ -67,6 +67,16 @@ http.createServer(async (req, res) => {
   const cleanPath = decodeURIComponent(reqUrl.pathname);
 
   // ==================== BUILT-IN FPL API PROXY (FIXED ALLOWLIST) ====================
+  if (req.method === 'OPTIONS' && cleanPath.startsWith('/api/fpl/')) {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type'
+    });
+    res.end();
+    return;
+  }
+
   if (req.method === 'GET' && cleanPath === '/api/health') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ ok: true, timestamp: new Date().toISOString() }));
@@ -84,11 +94,15 @@ http.createServer(async (req, res) => {
       );
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
         'Cache-Control': forceRefresh ? 'no-store' : 'public, max-age=120'
       });
       res.end(jsonText);
     } catch (err) {
-      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(502, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*'
+      });
       res.end(JSON.stringify({ error: 'Upstream PL bootstrap API unavailable' }));
     }
     return;
@@ -102,7 +116,10 @@ http.createServer(async (req, res) => {
 
     if (eventParam !== null && eventParam !== '') {
       if (!/^([1-9]|[12][0-9]|3[0-8])$/.test(eventParam)) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(400, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*'
+        });
         res.end(JSON.stringify({ error: 'Invalid event parameter (must be 1..38)' }));
         return;
       }
@@ -114,11 +131,15 @@ http.createServer(async (req, res) => {
       const jsonText = await fetchUpstreamFplJson(cacheKey, upstreamUrl, 45 * 1000, forceRefresh);
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
         'Cache-Control': forceRefresh ? 'no-store' : 'public, max-age=30'
       });
       res.end(jsonText);
     } catch (err) {
-      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(502, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*'
+      });
       res.end(JSON.stringify({ error: 'Upstream PL fixtures API unavailable' }));
     }
     return;
@@ -135,11 +156,15 @@ http.createServer(async (req, res) => {
       const jsonText = await fetchUpstreamFplJson(cacheKey, upstreamUrl, 30 * 1000, forceRefresh);
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
         'Cache-Control': forceRefresh ? 'no-store' : 'public, max-age=20'
       });
       res.end(jsonText);
     } catch (err) {
-      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(502, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*'
+      });
       res.end(JSON.stringify({ error: `Upstream PL event ${gwNum} live API unavailable` }));
     }
     return;
@@ -154,6 +179,7 @@ http.createServer(async (req, res) => {
     if (cached && now - cached.fetchedAt < 24 * 60 * 60 * 1000) {
       res.writeHead(200, {
         'Content-Type': 'image/png',
+        'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'public, max-age=86400'
       });
       res.end(cached.buffer);
@@ -177,6 +203,7 @@ http.createServer(async (req, res) => {
       fplCache.set(cacheKey, { buffer, fetchedAt: now });
       res.writeHead(200, {
         'Content-Type': 'image/png',
+        'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'public, max-age=86400'
       });
       res.end(buffer);
@@ -184,6 +211,7 @@ http.createServer(async (req, res) => {
       if (cached?.buffer) {
         res.writeHead(200, {
           'Content-Type': 'image/png',
+          'Access-Control-Allow-Origin': '*',
           'Cache-Control': 'public, max-age=3600'
         });
         res.end(cached.buffer);

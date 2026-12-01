@@ -1114,12 +1114,16 @@
         const cloudFixtures = new Map();
         const cloudPredictions = new Map();
         const cloudFantasySquads = new Map();
+        const cloudFplCache = new Map();
+        const fplCacheMeta = new Map(); // cacheId -> { source, syncedAtMs }
+        const lastFplCacheWriteAt = new Map(); // cacheId -> timestamp ms
         const initialSnapshotsLoaded = {
             league: false,
             gameweeks: false,
             fixtures: false,
             predictions: false,
-            fantasySquads: false
+            fantasySquads: false,
+            fplCache: false
         };
         function areAllInitialSnapshotsLoaded() {
             return initialSnapshotsLoaded.league &&
@@ -1800,6 +1804,29 @@
             return seedingPromise;
         }
 
+        function maybeFlushLiveFplToCloudCache() {
+            if (!db || !cloudLeague || !initialSnapshotsLoaded.fplCache) return;
+            const bootMeta = fplCacheMeta.get('bootstrap');
+            if (bootMeta?.source === 'live' && cachedPlSeasonData?.bootstrap) {
+                saveFplCacheToFirestore('bootstrap', null, cachedPlSeasonData.bootstrap, { force: false });
+            }
+            const fixMeta = fplCacheMeta.get('fixtures');
+            if (fixMeta?.source === 'live' && Array.isArray(cachedPlSeasonData?.fixtures) && cachedPlSeasonData.fixtures.length > 0) {
+                saveFplCacheToFirestore('fixtures', null, cachedPlSeasonData.fixtures, { force: false });
+            }
+            fplCatalog.liveByGw.forEach((map, gwNum) => {
+                const cacheId = `live_gw${gwNum}`;
+                const lMeta = fplCacheMeta.get(cacheId);
+                if (lMeta?.source === 'live' && map instanceof Map) {
+                    const elements = [];
+                    map.forEach((entry, pid) => {
+                        elements.push({ id: pid, stats: entry?.stats || {} });
+                    });
+                    saveFplCacheToFirestore('live', gwNum, { elements }, { force: false });
+                }
+            });
+        }
+
         function attachFirestoreListeners() {
             const leaguePath = `leagues/${LEAGUE_ID}`;
             onSnapshot(
@@ -1815,6 +1842,7 @@
                         }
                     }
                     rebuildStateFromCloud();
+                    maybeFlushLiveFplToCloudCache();
                 },
                 (error) => {
                     handleFirestoreError(error, OperationType.GET, leaguePath);
@@ -1876,6 +1904,21 @@
                 },
                 (error) => {
                     handleFirestoreError(error, OperationType.LIST, squadsPath);
+                }
+            );
+
+            const fplCachePath = `leagues/${LEAGUE_ID}/fplCache`;
+            onSnapshot(
+                query(collection(db, 'leagues', LEAGUE_ID, 'fplCache'), where('isPublicLeague', '==', true)),
+                (snap) => {
+                    initialSnapshotsLoaded.fplCache = true;
+                    cloudFplCache.clear();
+                    snap.forEach((d) => cloudFplCache.set(d.id, d.data()));
+                    hydrateFromCloudFplCache();
+                    maybeFlushLiveFplToCloudCache();
+                },
+                (error) => {
+                    console.warn('FPL cache listener error:', error);
                 }
             );
         }
@@ -3252,20 +3295,307 @@
             }
         }
 
-        // ==================== PL API PROXY + FULL GW 1-38 REAL-TIME SYNC ====================
-        async function fetchJsonWithTimeout(url, timeoutMs = 10000, fetchOptions = {}) {
+        // ==================== PL API PROXY + 4-TIER SHARED CLOUD CACHE ====================
+        function getFplCacheDocId(kind, eventNum = null) {
+            if (kind === 'bootstrap') return 'bootstrap';
+            if (kind === 'fixtures') return 'fixtures';
+            if (kind === 'live') {
+                const ev = Math.max(1, Math.min(38, Number(eventNum) || 1));
+                return `live_gw${ev}`;
+            }
+            return null;
+        }
+
+        function formatArabicLastSyncTime(ms) {
+            if (!ms || !Number.isFinite(Number(ms))) return 'بيانات محفوظة';
+            try {
+                const parts = getBahrainTimeParts(new Date(Number(ms)));
+                const nowParts = getBahrainTimeParts(new Date());
+                const isSameDay = parts.year === nowParts.year && parts.month === nowParts.month && parts.day === nowParts.day;
+                let h = parts.hour24;
+                const period = h >= 12 ? 'م' : 'ص';
+                h = h % 12 || 12;
+                const mStr = parts.minute < 10 ? `0${parts.minute}` : String(parts.minute);
+                const timeStr = `${toArabicDigits(h)}:${toArabicDigits(mStr)} ${period}`;
+                if (isSameDay) return `اليوم ${timeStr}`;
+                const months = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+                return `${toArabicDigits(parts.day)} ${months[parts.month] || ''} · ${timeStr}`;
+            } catch (e) {
+                return 'بيانات محفوظة';
+            }
+        }
+
+        function compactFplBootstrap(boot) {
+            if (!boot || !Array.isArray(boot.teams) || !Array.isArray(boot.events) || !Array.isArray(boot.elements)) return null;
+            return {
+                teams: boot.teams.slice(0, 30).map(t => ({
+                    id: Number(t.id),
+                    code: Number(t.code || 0),
+                    name: String(t.name || ''),
+                    short_name: String(t.short_name || ''),
+                    strength: Number(t.strength || 3)
+                })),
+                events: boot.events.slice(0, 40).map(e => ({
+                    id: Number(e.id),
+                    name: String(e.name || ''),
+                    deadline_time: e.deadline_time || null,
+                    finished: Boolean(e.finished),
+                    is_current: Boolean(e.is_current),
+                    is_next: Boolean(e.is_next)
+                })),
+                elements: boot.elements.slice(0, 1000).map(el => ({
+                    id: Number(el.id),
+                    web_name: String(el.web_name || ''),
+                    first_name: String(el.first_name || ''),
+                    second_name: String(el.second_name || ''),
+                    team: Number(el.team),
+                    team_code: Number(el.team_code || 0),
+                    element_type: Number(el.element_type || 3),
+                    now_cost: Number(el.now_cost || 45),
+                    total_points: Number(el.total_points || 0),
+                    event_points: Number(el.event_points || 0),
+                    minutes: Number(el.minutes || 0),
+                    status: String(el.status || 'a'),
+                    chance_of_playing_next_round: el.chance_of_playing_next_round !== null && el.chance_of_playing_next_round !== undefined
+                        ? Number(el.chance_of_playing_next_round)
+                        : null,
+                    news: String(el.news || ''),
+                    expected_goals: String(el.expected_goals ?? '0'),
+                    expected_assists: String(el.expected_assists ?? '0'),
+                    expected_goal_involvements: String(el.expected_goal_involvements ?? '0'),
+                    expected_goals_conceded: String(el.expected_goals_conceded ?? '0'),
+                    goals_scored: Number(el.goals_scored || 0),
+                    assists: Number(el.assists || 0),
+                    clean_sheets: Number(el.clean_sheets || 0)
+                }))
+            };
+        }
+
+        function compactFplFixtures(fixtures) {
+            if (!Array.isArray(fixtures) || fixtures.length === 0) return null;
+            const statKeep = new Set(['goals_scored', 'own_goals', 'assists', 'bonus', 'bps', 'defensive_contribution']);
+            const compactArr = fixtures.slice(0, 420).map(f => ({
+                id: Number(f.id),
+                event: f.event !== null && f.event !== undefined ? Number(f.event) : null,
+                kickoff_time: f.kickoff_time || null,
+                team_h: Number(f.team_h),
+                team_a: Number(f.team_a),
+                team_h_score: f.team_h_score !== null && f.team_h_score !== undefined ? Number(f.team_h_score) : null,
+                team_a_score: f.team_a_score !== null && f.team_a_score !== undefined ? Number(f.team_a_score) : null,
+                started: Boolean(f.started),
+                finished: Boolean(f.finished),
+                finished_provisional: Boolean(f.finished_provisional),
+                minutes: Number(f.minutes || 0),
+                team_h_difficulty: Number(f.team_h_difficulty || 3),
+                team_a_difficulty: Number(f.team_a_difficulty || 3),
+                stats: (Array.isArray(f.stats) ? f.stats : [])
+                    .filter(s => s && statKeep.has(s.identifier))
+                    .map(s => ({
+                        identifier: String(s.identifier),
+                        h: Array.isArray(s.h) ? s.h.map(x => ({ element: Number(x.element), value: Number(x.value) })) : [],
+                        a: Array.isArray(s.a) ? s.a.map(x => ({ element: Number(x.element), value: Number(x.value) })) : []
+                    }))
+            }));
+            return { fixtures: compactArr };
+        }
+
+        function compactFplLive(liveData) {
+            if (!liveData || !Array.isArray(liveData.elements)) return null;
+            const activeElements = liveData.elements
+                .filter(el => {
+                    const s = el?.stats || {};
+                    return Number(s.minutes || 0) > 0 || Number(s.total_points || 0) !== 0;
+                })
+                .slice(0, 1000)
+                .map(el => {
+                    const s = el.stats || {};
+                    return {
+                        id: Number(el.id),
+                        stats: {
+                            minutes: Number(s.minutes || 0),
+                            total_points: Number(s.total_points || 0),
+                            goals_scored: Number(s.goals_scored || 0),
+                            assists: Number(s.assists || 0),
+                            clean_sheets: Number(s.clean_sheets || 0),
+                            saves: Number(s.saves || 0),
+                            bonus: Number(s.bonus || 0),
+                            bps: Number(s.bps || 0),
+                            defensive_contribution: Number(s.defensive_contribution || 0)
+                        }
+                    };
+                });
+            return { elements: activeElements };
+        }
+
+        async function saveFplCacheToFirestore(kind, eventNum, rawData, { force = false } = {}) {
+            if (!db || !cloudLeague) return;
+            // Only cache full fixtures list (never overwrite 380 fixtures with a single-GW 10-fixture response)
+            if (kind === 'fixtures' && eventNum) {
+                const existingAll = cloudFplCache.get('fixtures')?.payload?.fixtures;
+                if (Array.isArray(existingAll) && existingAll.length >= 20 && Array.isArray(rawData) && rawData.length > 0) {
+                    const byId = new Map(existingAll.map(f => [Number(f.id), f]));
+                    rawData.forEach(f => byId.set(Number(f.id), f));
+                    rawData = [...byId.values()];
+                } else {
+                    return;
+                }
+            }
+
+            const cacheId = getFplCacheDocId(kind, eventNum);
+            if (!cacheId) return;
+
+            const now = Date.now();
+            const lastWrite = lastFplCacheWriteAt.get(cacheId) || 0;
+            const existingDoc = cloudFplCache.get(cacheId);
+            const existingSyncedAt = Number(existingDoc?.syncedAtMs || 0);
+            if (!force && ((now - lastWrite < 90000) || (now - existingSyncedAt < 90000))) {
+                return;
+            }
+
+            let compactPayload = null;
+            let gwNumber = null;
+            if (kind === 'bootstrap') {
+                compactPayload = compactFplBootstrap(rawData);
+            } else if (kind === 'fixtures') {
+                compactPayload = compactFplFixtures(rawData);
+            } else if (kind === 'live') {
+                gwNumber = Math.max(1, Math.min(38, Number(eventNum) || 1));
+                compactPayload = compactFplLive(rawData);
+            }
+            if (!compactPayload) return;
+
+            lastFplCacheWriteAt.set(cacheId, now);
+            const cacheRef = doc(db, 'leagues', LEAGUE_ID, 'fplCache', cacheId);
+            const syncedAtMs = Math.max(now, existingSyncedAt + 1);
+            const uid = getActorUid();
+
+            try {
+                if (existingDoc) {
+                    await updateDoc(cacheRef, {
+                        payload: compactPayload,
+                        syncedAtMs,
+                        updatedByUid: uid,
+                        updatedAt: serverTimestamp()
+                    });
+                } else {
+                    const snap = await getDocFromServer(cacheRef).catch(() => null);
+                    if (snap && snap.exists()) {
+                        const serverSynced = Number(snap.data()?.syncedAtMs || 0);
+                        await updateDoc(cacheRef, {
+                            payload: compactPayload,
+                            syncedAtMs: Math.max(syncedAtMs, serverSynced + 1),
+                            updatedByUid: uid,
+                            updatedAt: serverTimestamp()
+                        });
+                    } else {
+                        await setDoc(cacheRef, {
+                            kind,
+                            gwNumber,
+                            syncedAtMs,
+                            payload: compactPayload,
+                            isPublicLeague: true,
+                            updatedByUid: uid,
+                            createdAt: serverTimestamp(),
+                            updatedAt: serverTimestamp()
+                        });
+                    }
+                }
+            } catch (err) {
+                console.warn(`FPL cache write skipped (${cacheId}):`, err?.message || err);
+            }
+        }
+
+        function hydrateFromCloudFplCache() {
+            const bootDoc = cloudFplCache.get('bootstrap');
+            const fixDoc = cloudFplCache.get('fixtures');
+            let changed = false;
+
+            if (bootDoc?.payload && Array.isArray(bootDoc.payload.elements) && Array.isArray(bootDoc.payload.teams)) {
+                const memBootMeta = fplCacheMeta.get('bootstrap');
+                const cachedSyncMs = Number(bootDoc.syncedAtMs || 0);
+                if (!cachedPlSeasonData?.bootstrap || (memBootMeta?.source !== 'live' && cachedSyncMs >= (memBootMeta?.syncedAtMs || 0))) {
+                    const cachedFixArr = Array.isArray(fixDoc?.payload?.fixtures)
+                        ? fixDoc.payload.fixtures
+                        : (cachedPlSeasonData?.fixtures || []);
+                    cachedPlSeasonData = {
+                        bootstrap: bootDoc.payload,
+                        fixtures: cachedFixArr
+                    };
+                    fplCacheMeta.set('bootstrap', { source: 'cache', syncedAtMs: cachedSyncMs });
+                    if (Array.isArray(fixDoc?.payload?.fixtures)) {
+                        fplCacheMeta.set('fixtures', { source: 'cache', syncedAtMs: Number(fixDoc.syncedAtMs || cachedSyncMs) });
+                    }
+                    buildPlCatalogFromBootstrap(bootDoc.payload, cachedFixArr);
+                    if (!fplStatsState.isManualEdit) {
+                        applyFplBootstrapToStats(bootDoc.payload, cachedFixArr.length > 0 ? cachedFixArr : null, {
+                            source: 'cache',
+                            syncedAtMs: cachedSyncMs
+                        });
+                    }
+                    if (cachedFixArr.length > 0) {
+                        mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: true });
+                    }
+                    changed = true;
+                }
+            }
+
+            cloudFplCache.forEach((docData, cacheId) => {
+                if (cacheId.startsWith('live_gw') && docData?.payload && Array.isArray(docData.payload.elements)) {
+                    const gwNum = Number(docData.gwNumber || cacheId.replace('live_gw', ''));
+                    if (gwNum >= 1 && gwNum <= 38) {
+                        const memLiveMeta = fplCacheMeta.get(cacheId);
+                        const cachedSyncMs = Number(docData.syncedAtMs || 0);
+                        if (!fplCatalog.liveByGw.has(gwNum) || (memLiveMeta?.source !== 'live' && cachedSyncMs >= (memLiveMeta?.syncedAtMs || 0))) {
+                            const map = new Map();
+                            docData.payload.elements.forEach(el => {
+                                map.set(Number(el.id), {
+                                    stats: el.stats || {},
+                                    explain: Array.isArray(el.explain) ? el.explain : []
+                                });
+                            });
+                            fplCatalog.liveByGw.set(gwNum, map);
+                            fplCacheMeta.set(cacheId, { source: 'cache', syncedAtMs: cachedSyncMs });
+                            changed = true;
+                        }
+                    }
+                }
+            });
+
+            if (changed) {
+                renderAll();
+                maybeSyncAdminFantasyLockedPoints();
+            }
+        }
+
+        function isValidPlApiShape(kind, data) {
+            if (kind === 'bootstrap') return Boolean(data && Array.isArray(data.elements) && Array.isArray(data.teams));
+            if (kind === 'fixtures') return Array.isArray(data);
+            if (kind === 'live') return Boolean(data && Array.isArray(data.elements));
+            return false;
+        }
+
+        async function fetchJsonWithTimeout(url, timeoutMs = 8000, fetchOptions = {}) {
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), timeoutMs);
             try {
                 const res = await fetch(url, { ...fetchOptions, signal: controller.signal });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                return await res.json();
+                const ct = (res.headers.get('content-type') || '').toLowerCase();
+                if (ct.includes('text/html')) {
+                    throw new Error('Unexpected HTML response instead of JSON');
+                }
+                const text = await res.text();
+                const trimmed = text.trim();
+                if (!trimmed || trimmed.startsWith('<')) {
+                    throw new Error('Unexpected non-JSON payload');
+                }
+                return JSON.parse(trimmed);
             } finally {
                 clearTimeout(timer);
             }
         }
 
-        async function fetchPlApiJson(kind, eventNum = null, { forceRefresh = false } = {}) {
+        async function fetchPlApiJsonWithMeta(kind, eventNum = null, { forceRefresh = false } = {}) {
             const params = new URLSearchParams();
             if (kind === 'fixtures' && eventNum) {
                 params.set('event', String(eventNum));
@@ -3286,14 +3616,95 @@
                 upstreamUrl = `https://fantasy.premierleague.com/api/event/${ev}/live/`;
             }
 
+            const cacheId = getFplCacheDocId(kind, eventNum);
+            const recordMeta = (source, syncedAtMs) => {
+                if (cacheId) fplCacheMeta.set(cacheId, { source, syncedAtMs });
+            };
+
+            // Tier 1: Same-origin Node /api/fpl/* proxy
             try {
-                return await fetchJsonWithTimeout(localUrl, 10000, forceRefresh ? { cache: 'no-store' } : {});
+                const data = await fetchJsonWithTimeout(localUrl, 6000, forceRefresh ? { cache: 'no-store' } : {});
+                if (!isValidPlApiShape(kind, data)) throw new Error('Invalid local FPL payload');
+                const syncedAtMs = Date.now();
+                recordMeta('live', syncedAtMs);
+                saveFplCacheToFirestore(kind, eventNum, data, { force: forceRefresh });
+                return { data, source: 'live', syncedAtMs };
             } catch (localErr) {
-                const fallbackUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(upstreamUrl)}`;
-                const wrapped = await fetchJsonWithTimeout(fallbackUrl, 9000);
-                if (!wrapped || !wrapped.contents) throw localErr;
-                return JSON.parse(wrapped.contents);
+                // Continue to Tier 2
             }
+
+            // Tier 2: Multi-CORS proxy pool
+            const proxyConfigs = [
+                { url: `https://corsproxy.io/?url=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
+                { url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
+                { url: `https://api.allorigins.win/raw?url=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
+                { url: `https://api.allorigins.win/get?url=${encodeURIComponent(upstreamUrl)}`, wrapped: true }
+            ];
+            for (const proxy of proxyConfigs) {
+                try {
+                    const resJson = await fetchJsonWithTimeout(proxy.url, 7000);
+                    const data = proxy.wrapped ? JSON.parse(resJson?.contents || 'null') : resJson;
+                    if (!isValidPlApiShape(kind, data)) continue;
+                    const syncedAtMs = Date.now();
+                    recordMeta('live', syncedAtMs);
+                    saveFplCacheToFirestore(kind, eventNum, data, { force: forceRefresh });
+                    return { data, source: 'live', syncedAtMs };
+                } catch (proxyErr) {
+                    // Try next CORS proxy
+                }
+            }
+
+            // Tier 3: Shared Firestore Live Cache
+            if (cacheId) {
+                let cachedDoc = cloudFplCache.get(cacheId) || null;
+                if (!cachedDoc && db) {
+                    try {
+                        const snap = await getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'fplCache', cacheId));
+                        if (snap.exists()) {
+                            cachedDoc = snap.data();
+                            cloudFplCache.set(cacheId, cachedDoc);
+                        }
+                    } catch (fsErr) {
+                        // Ignore Firestore fallback miss
+                    }
+                }
+                if (cachedDoc?.payload) {
+                    let cachedData = cachedDoc.payload;
+                    if (kind === 'fixtures') {
+                        const allFix = Array.isArray(cachedDoc.payload.fixtures) ? cachedDoc.payload.fixtures : [];
+                        cachedData = eventNum ? allFix.filter(f => Number(f.event) === Number(eventNum)) : allFix;
+                    }
+                    if (isValidPlApiShape(kind, cachedData)) {
+                        const syncedAtMs = Number(cachedDoc.syncedAtMs || 0) || null;
+                        recordMeta('cache', syncedAtMs);
+                        return { data: cachedData, source: 'cache', syncedAtMs };
+                    }
+                }
+            }
+
+            // Tier 4: Bundled Static Fallback JSONs
+            if (kind === 'bootstrap' || kind === 'fixtures') {
+                const snapUrl = kind === 'bootstrap' ? '/data/fpl-bootstrap.json' : '/data/fpl-fixtures.json';
+                try {
+                    const rawSnap = await fetchJsonWithTimeout(snapUrl, 6000);
+                    const snapData = (kind === 'fixtures' && eventNum && Array.isArray(rawSnap))
+                        ? rawSnap.filter(f => Number(f.event) === Number(eventNum))
+                        : rawSnap;
+                    if (isValidPlApiShape(kind, snapData)) {
+                        recordMeta('snapshot', null);
+                        return { data: snapData, source: 'snapshot', syncedAtMs: null };
+                    }
+                } catch (snapErr) {
+                    // Continue to error
+                }
+            }
+
+            throw new Error(`Unable to load FPL ${kind} from API, Firestore cache, or static snapshot`);
+        }
+
+        async function fetchPlApiJson(kind, eventNum = null, { forceRefresh = false } = {}) {
+            const res = await fetchPlApiJsonWithMeta(kind, eventNum, { forceRefresh });
+            return res.data;
         }
 
         function openNewGameweekModal() {
@@ -3488,15 +3899,20 @@
 
         async function hydratePlScheduleInMemory() {
             try {
-                const [bootstrap, fixtures] = await Promise.all([
-                    fetchPlApiJson('bootstrap'),
-                    fetchPlApiJson('fixtures')
+                const [bootRes, fixRes] = await Promise.all([
+                    fetchPlApiJsonWithMeta('bootstrap'),
+                    fetchPlApiJsonWithMeta('fixtures')
                 ]);
+                const bootstrap = bootRes?.data;
+                const fixtures = fixRes?.data;
                 if (!bootstrap || !Array.isArray(fixtures)) return;
                 cachedPlSeasonData = { bootstrap, fixtures };
                 buildPlCatalogFromBootstrap(bootstrap, fixtures);
                 if (!fplStatsState.isManualEdit) {
-                    applyFplBootstrapToStats(bootstrap, fixtures);
+                    applyFplBootstrapToStats(bootstrap, fixtures, {
+                        source: bootRes.source,
+                        syncedAtMs: bootRes.syncedAtMs
+                    });
                 }
                 mergePlSeasonDataIntoState(cachedPlSeasonData);
                 maybeTriggerAdminSeasonSync();
@@ -3852,10 +4268,11 @@
             }
 
             try {
-                const [rawFixtures, teamsMap] = await Promise.all([
-                    fetchPlApiJson('fixtures', gwNum),
+                const [fixRes, teamsMap] = await Promise.all([
+                    fetchPlApiJsonWithMeta('fixtures', gwNum, { forceRefresh: manual }),
                     getPlTeamsLookup()
                 ]);
+                const rawFixtures = fixRes?.data;
                 if (!Array.isArray(rawFixtures) || rawFixtures.length === 0) {
                     throw new Error('No PL fixtures returned');
                 }
@@ -3916,11 +4333,22 @@
 
                 renderAll();
                 if (manual) {
-                    showToast(
-                        updatedCount > 0
-                            ? `تم تحديث نتائج ${toArabicDigits(updatedCount)} مباريات مباشرة!`
-                            : 'تمت المزامنة — النتائج محدثة بالفعل'
-                    );
+                    if (fixRes.source === 'cache') {
+                        const timeTxt = formatArabicLastSyncTime(fixRes.syncedAtMs);
+                        showToast(
+                            updatedCount > 0
+                                ? `تم تحديث ${toArabicDigits(updatedCount)} مباريات من الكاش (آخر تحديث: ${timeTxt})`
+                                : `تم عرض أحدث نتائج مخزنة (آخر تحديث: ${timeTxt})`
+                        );
+                    } else if (fixRes.source === 'snapshot') {
+                        showToast('تم عرض نسخة المباريات المدمجة — تعذر الاتصال المباشر');
+                    } else {
+                        showToast(
+                            updatedCount > 0
+                                ? `تم تحديث نتائج ${toArabicDigits(updatedCount)} مباريات مباشرة!`
+                                : 'تمت المزامنة — النتائج محدثة بالفعل'
+                        );
+                    }
                 }
             } catch (err) {
                 console.warn('PL live score sync skipped:', err);
@@ -5070,7 +5498,7 @@
             showToast('تمت استعادة أرقام ٢٦/٢٧ الافتراضية');
         }
 
-        function applyFplBootstrapToStats(data, fixturesList = null) {
+        function applyFplBootstrapToStats(data, fixturesList = null, sourceInfo = null) {
             if (!data || !Array.isArray(data.elements) || !Array.isArray(data.teams)) return false;
 
             const teamById = {};
@@ -5176,13 +5604,22 @@
                 ? Math.max(...finishedEvents.map(e => Number(e.id) || 0))
                 : null;
 
+            const resolvedSource = sourceInfo || fplCacheMeta.get('bootstrap') || { source: 'live', syncedAtMs: null };
             if (livePlayers.length > 0) fplStatsState.players = livePlayers;
             if (liveTeams.length > 0) fplStatsState.teams = liveTeams;
             fplStatsState.isLiveSynced = true;
             fplStatsState.isManualEdit = false;
-            fplStatsState.sourceLabel = latestGwNum
-                ? `تحديث مباشر من FPL API · حتى الجولة ${toArabicDigits(latestGwNum)}`
-                : 'تحديث مباشر من FPL API';
+            if (resolvedSource.source === 'cache') {
+                fplStatsState.sourceLabel = `بيانات مخزنة (آخر تحديث: ${formatArabicLastSyncTime(resolvedSource.syncedAtMs)})`;
+            } else if (resolvedSource.source === 'snapshot') {
+                fplStatsState.sourceLabel = latestGwNum
+                    ? `نسخة محفوظة · حتى الجولة ${toArabicDigits(latestGwNum)}`
+                    : 'نسخة محفوظة لموسم ٢٦/٢٧';
+            } else {
+                fplStatsState.sourceLabel = latestGwNum
+                    ? `تحديث مباشر من FPL API · حتى الجولة ${toArabicDigits(latestGwNum)}`
+                    : 'تحديث مباشر من FPL API';
+            }
             return true;
         }
 
@@ -5194,10 +5631,16 @@
             }
 
             try {
-                const [data, fixtures] = await Promise.all([
-                    fetchPlApiJson('bootstrap', null, { forceRefresh: manual }),
-                    fetchPlApiJson('fixtures', null, { forceRefresh: manual }).catch(() => cachedPlSeasonData?.fixtures || null)
+                const [bootRes, fixRes] = await Promise.all([
+                    fetchPlApiJsonWithMeta('bootstrap', null, { forceRefresh: manual }),
+                    fetchPlApiJsonWithMeta('fixtures', null, { forceRefresh: manual }).catch(() => ({
+                        data: cachedPlSeasonData?.fixtures || null,
+                        source: 'cache',
+                        syncedAtMs: null
+                    }))
                 ]);
+                const data = bootRes?.data;
+                const fixtures = fixRes?.data;
                 if (!data || !Array.isArray(data.elements) || !Array.isArray(data.teams)) {
                     throw new Error('Invalid FPL payload');
                 }
@@ -5205,12 +5648,21 @@
                     cachedPlSeasonData = { bootstrap: data, fixtures };
                 }
 
-                applyFplBootstrapToStats(data, Array.isArray(fixtures) ? fixtures : null);
+                applyFplBootstrapToStats(data, Array.isArray(fixtures) ? fixtures : null, {
+                    source: bootRes.source,
+                    syncedAtMs: bootRes.syncedAtMs
+                });
                 buildPlCatalogFromBootstrap(data, Array.isArray(fixtures) ? fixtures : cachedPlSeasonData?.fixtures);
                 renderStatsTab();
                 renderFantasyTab();
                 if (manual) {
-                    showToast('تم تحديث إحصائيات FPL المباشرة بنجاح');
+                    if (bootRes.source === 'cache') {
+                        showToast(`تم عرض أحدث بيانات مخزنة (آخر تحديث: ${formatArabicLastSyncTime(bootRes.syncedAtMs)})`);
+                    } else if (bootRes.source === 'snapshot') {
+                        showToast('تم عرض نسخة إحصائيات FPL المدمجة');
+                    } else {
+                        showToast('تم تحديث إحصائيات FPL المباشرة بنجاح');
+                    }
                 }
             } catch (err) {
                 console.warn('Live FPL fetch fallback to built-in 2026/27 stats:', err);
@@ -5374,23 +5826,28 @@
             return { text: list.map(x => x.label).join(', '), isBlank: false, isDouble: true };
         }
 
-        function getPlayerShirtImgUrl(teamCode, elementType) {
+        function getPlayerShirtKey(teamCode, elementType) {
             const code = Number(teamCode) || 0;
             if (!code) return null;
-            return Number(elementType) === 1
-                ? `/api/fpl/shirt/${code}_1`
-                : `/api/fpl/shirt/${code}`;
+            return Number(elementType) === 1 ? `${code}_1` : `${code}`;
+        }
+
+        function getPlayerShirtImgUrl(teamCode, elementType) {
+            const key = getPlayerShirtKey(teamCode, elementType);
+            return key ? `/api/fpl/shirt/${key}` : null;
         }
 
         function renderPlayerShirtGraphic(playerMeta, sizeClass = 'w-10 h-11 sm:w-12 sm:h-12') {
-            const url = getPlayerShirtImgUrl(playerMeta?.teamCode ?? playerMeta?.c, playerMeta?.elementType ?? playerMeta?.p);
+            const key = getPlayerShirtKey(playerMeta?.teamCode ?? playerMeta?.c, playerMeta?.elementType ?? playerMeta?.p);
             const name = playerMeta?.webName || playerMeta?.n || '';
-            if (!url) {
+            if (!key) {
                 return `<span class="${sizeClass} inline-flex items-center justify-center"><i class="fa-solid fa-shirt text-2xl sm:text-3xl text-white drop-shadow"></i></span>`;
             }
+            const primaryUrl = `/api/fpl/shirt/${key}`;
+            const cdnUrl = `https://fantasy.premierleague.com/dist/img/shirts/standard/shirt_${key}-66.png`;
             return `
                 <span class="${sizeClass} inline-flex items-center justify-center relative">
-                    <img src="${url}" alt="${escapeHtml(name)}" loading="lazy" referrerpolicy="no-referrer" class="w-full h-full object-contain drop-shadow-[0_4px_6px_rgba(0,0,0,0.45)]" onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');">
+                    <img src="${primaryUrl}" data-cdn="${cdnUrl}" alt="${escapeHtml(name)}" loading="lazy" referrerpolicy="no-referrer" class="w-full h-full object-contain drop-shadow-[0_4px_6px_rgba(0,0,0,0.45)]" onerror="if(!this.dataset.fb && this.dataset.cdn){this.dataset.fb='1';this.src=this.dataset.cdn;}else{this.style.display='none'; this.nextElementSibling.classList.remove('hidden');}">
                     <i class="fa-solid fa-shirt text-2xl sm:text-3xl text-white drop-shadow hidden"></i>
                 </span>
             `;
@@ -5408,12 +5865,21 @@
         }
 
         async function ensureFantasyCatalogAndLive(gwNum, { forceRefresh = false } = {}) {
+            let bootMeta = fplCacheMeta.get('bootstrap') || null;
+            let liveMeta = gwNum ? (fplCacheMeta.get(getFplCacheDocId('live', gwNum)) || null) : null;
             try {
                 if (!fplCatalog.isLoaded || forceRefresh) {
-                    const [bootstrap, fixtures] = await Promise.all([
-                        fetchPlApiJson('bootstrap', null, { forceRefresh }),
-                        fetchPlApiJson('fixtures', null, { forceRefresh }).catch(() => cachedPlSeasonData?.fixtures || null)
+                    const [bootRes, fixRes] = await Promise.all([
+                        fetchPlApiJsonWithMeta('bootstrap', null, { forceRefresh }),
+                        fetchPlApiJsonWithMeta('fixtures', null, { forceRefresh }).catch(() => ({
+                            data: cachedPlSeasonData?.fixtures || null,
+                            source: 'cache',
+                            syncedAtMs: null
+                        }))
                     ]);
+                    bootMeta = { source: bootRes.source, syncedAtMs: bootRes.syncedAtMs };
+                    const bootstrap = bootRes?.data;
+                    const fixtures = fixRes?.data;
                     if (bootstrap && Array.isArray(bootstrap.elements)) {
                         cachedPlSeasonData = {
                             bootstrap,
@@ -5423,7 +5889,8 @@
                     }
                 }
                 if (gwNum && gwNum >= 1 && gwNum <= 38) {
-                    await ensureFantasyLiveForGw(gwNum, { forceRefresh });
+                    const res = await ensureFantasyLiveForGw(gwNum, { forceRefresh });
+                    if (res?.meta) liveMeta = res.meta;
                 }
                 renderFantasyTab();
                 renderLeaderboard();
@@ -5431,15 +5898,18 @@
             } catch (err) {
                 console.warn('Failed to fetch FPL catalog/live:', err);
             }
+            return liveMeta || bootMeta;
         }
 
         async function ensureFantasyLiveForGw(gwNum, { forceRefresh = false } = {}) {
             if (!gwNum || gwNum < 1 || gwNum > 38) return null;
+            const cacheId = getFplCacheDocId('live', gwNum);
             if (!forceRefresh && fplCatalog.liveByGw.has(gwNum)) {
-                return fplCatalog.liveByGw.get(gwNum);
+                return { map: fplCatalog.liveByGw.get(gwNum), meta: fplCacheMeta.get(cacheId) || null };
             }
             try {
-                const liveData = await fetchPlApiJson('live', gwNum, { forceRefresh });
+                const liveRes = await fetchPlApiJsonWithMeta('live', gwNum, { forceRefresh });
+                const liveData = liveRes?.data;
                 if (liveData && Array.isArray(liveData.elements)) {
                     const map = new Map();
                     liveData.elements.forEach(el => {
@@ -5449,7 +5919,7 @@
                         });
                     });
                     fplCatalog.liveByGw.set(gwNum, map);
-                    return map;
+                    return { map, meta: { source: liveRes.source, syncedAtMs: liveRes.syncedAtMs } };
                 }
             } catch (err) {
                 console.warn(`Live GW ${gwNum} fetch unavailable:`, err);
@@ -5479,8 +5949,16 @@
                 btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-pl-mint"></i><span>جاري التحديث...</span>';
             }
             try {
-                await ensureFantasyCatalogAndLive(gwNum, { forceRefresh: manual });
-                if (manual) showToast('تم تحديث نقاط وأسعار FPL المباشرة');
+                const meta = await ensureFantasyCatalogAndLive(gwNum, { forceRefresh: manual });
+                if (manual) {
+                    if (meta?.source === 'cache') {
+                        showToast(`تم عرض أحدث نقاط وتشكيلات مخزنة (آخر تحديث: ${formatArabicLastSyncTime(meta.syncedAtMs)})`);
+                    } else if (meta?.source === 'snapshot') {
+                        showToast('تم عرض قائمة اللاعبين المدمجة — تعذر الاتصال المباشر');
+                    } else {
+                        showToast('تم تحديث نقاط وأسعار FPL المباشرة');
+                    }
+                }
             } finally {
                 if (btn && manual) {
                     btn.disabled = false;
@@ -6811,7 +7289,8 @@
 
             try {
                 if (!fplCatalog.isLoaded) {
-                    const boot = await fetchPlApiJson('bootstrap', null, { forceRefresh });
+                    const bootRes = await fetchPlApiJsonWithMeta('bootstrap', null, { forceRefresh });
+                    const boot = bootRes?.data;
                     if (boot && Array.isArray(boot.elements)) {
                         cachedPlSeasonData = { bootstrap: boot, fixtures: cachedPlSeasonData?.fixtures || [] };
                         buildPlCatalogFromBootstrap(boot, cachedPlSeasonData.fixtures);
@@ -6819,10 +7298,13 @@
                 }
 
                 let evFixtures = gwNum ? (fplCatalog.fixturesByEvent.get(gwNum) || []) : [];
+                let fixturesMeta = fplCacheMeta.get('fixtures') || null;
                 const existingFplMatch = findMatchingFplFixture(evFixtures, match);
                 const needsStatsFetch = forceRefresh || !existingFplMatch || !Array.isArray(existingFplMatch.stats) || (existingFplMatch.started && !existingFplMatch.finished);
                 if (gwNum && needsStatsFetch) {
-                    const freshEvFixtures = await fetchPlApiJson('fixtures', gwNum, { forceRefresh });
+                    const freshEvRes = await fetchPlApiJsonWithMeta('fixtures', gwNum, { forceRefresh });
+                    fixturesMeta = { source: freshEvRes.source, syncedAtMs: freshEvRes.syncedAtMs };
+                    const freshEvFixtures = freshEvRes?.data;
                     if (Array.isArray(freshEvFixtures) && freshEvFixtures.length > 0) {
                         fplCatalog.fixturesByEvent.set(gwNum, freshEvFixtures);
                         evFixtures = freshEvFixtures;
@@ -6831,6 +7313,17 @@
 
                 const fplFix = findMatchingFplFixture(evFixtures, match);
                 renderMatchEventsModalContent(match, fplFix, bodyEl);
+                if (fixturesMeta && (fixturesMeta.source === 'cache' || fixturesMeta.source === 'snapshot')) {
+                    const noteText = fixturesMeta.source === 'cache'
+                        ? `بيانات محفوظة · آخر تحديث: ${formatArabicLastSyncTime(fixturesMeta.syncedAtMs)}`
+                        : 'بيانات من النسخة المدمجة (تعذر الاتصال المباشر)';
+                    bodyEl.insertAdjacentHTML('afterbegin', `
+                        <div class="mb-2 px-3 py-1.5 rounded-xl bg-ios-bg border border-ios-border text-[10px] text-ios-subtle flex items-center justify-center gap-1.5">
+                            <i class="fa-solid fa-clock-rotate-left text-pl-cyan"></i>
+                            <span>${noteText}</span>
+                        </div>
+                    `);
+                }
             } catch (err) {
                 console.warn('Failed to load match events:', err);
                 bodyEl.innerHTML = `

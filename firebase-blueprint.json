@@ -366,6 +366,62 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "FplCache": {
+      "title": "FplCache",
+      "description": "Shared compact cache of official Premier League API datasets (bootstrap catalog, 380 fixtures with stats, and GW live player points) synced across all connected devices.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["bootstrap", "fixtures", "live"],
+          "minLength": 4,
+          "maxLength": 12,
+          "description": "Cached FPL API dataset type."
+        },
+        "gwNumber": {
+          "type": "integer",
+          "description": "Gameweek number (1-38) for live datasets, or null for season-wide bootstrap/fixtures."
+        },
+        "syncedAtMs": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp when the live FPL payload was fetched."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Compact native map of FPL teams/events/elements or fixtures."
+        },
+        "isPublicLeague": {
+          "type": "boolean",
+          "description": "Shared visibility flag matching parent league."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the actor who last refreshed the cache."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "kind",
+        "gwNumber",
+        "syncedAtMs",
+        "payload",
+        "isPublicLeague",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -398,6 +454,12 @@
         "$ref": "#/entities/FantasySquad"
       },
       "description": "Weekly FPL Free Hit 15-player squads per predictor and gameweek."
+    },
+    "/leagues/{leagueId}/fplCache/{cacheId}": {
+      "schema": {
+        "$ref": "#/entities/FplCache"
+      },
+      "description": "Shared live Premier League API cache (bootstrap, fixtures, live_gw1..38) accessible across devices."
     }
   }
 }
