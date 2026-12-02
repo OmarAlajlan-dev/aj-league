@@ -192,6 +192,7 @@
         html.light .bg-pl-purple,
         html.light .bg-pl-purple .text-white,
         html.light .bg-rose-500,
+        html.light .bg-rose-600,
         html.light .bg-emerald-500,
         html.light .bg-emerald-600 {
             color: #ffffff;
@@ -259,6 +260,11 @@
         html.light .team-leeds-gold,
         .fpl-pitch .team-leeds-gold {
             color: #b45309 !important;
+            text-shadow: none;
+        }
+        .fpl-pitch .fpl-live-card .team-leeds-gold,
+        html.light .fpl-pitch .fpl-live-card .team-leeds-gold {
+            color: #fde047 !important;
             text-shadow: none;
         }
 
@@ -1136,6 +1142,11 @@
         const cloudFplCache = new Map();
         const fplCacheMeta = new Map(); // cacheId -> { source, syncedAtMs }
         const lastFplCacheWriteAt = new Map(); // cacheId -> timestamp ms
+        const lastFplCacheSignature = new Map(); // cacheId -> lightweight signature string
+        let firestoreQuotaExhausted = false;
+        let lastQuotaToastAt = 0;
+        let lastFullScheduleHydrateAt = 0;
+        let isHydratingSchedule = false;
         const initialSnapshotsLoaded = {
             league: false,
             gameweeks: false,
@@ -1165,7 +1176,45 @@
             return guestActorId;
         }
 
+        function isFirestoreQuotaError(err) {
+            if (!err) return false;
+            const code = String(err.code || '').toLowerCase();
+            const msg = String(err?.message ?? err).toLowerCase();
+            return code === 'resource-exhausted' ||
+                msg.includes('resource-exhausted') ||
+                msg.includes('quota limit exceeded') ||
+                msg.includes('quota exceeded');
+        }
+
+        function markFirestoreQuotaExhausted(context = '') {
+            firestoreQuotaExhausted = true;
+            const now = Date.now();
+            if (now - lastQuotaToastAt > 30000) {
+                lastQuotaToastAt = now;
+                showToast('تم بلوغ الحد اليومي لعمليات الحفظ في قاعدة البيانات — يتجدد تلقائياً غداً');
+            }
+            if (context) {
+                console.warn(`Firestore write circuit opened due to daily quota limit (${context}).`);
+            }
+        }
+
+        function showFriendlyFirestoreWriteFailure(err, fallbackMsg = 'تعذر الحفظ في قاعدة البيانات، حاول مرة أخرى') {
+            if (isFirestoreQuotaError(err)) {
+                markFirestoreQuotaExhausted();
+                return;
+            }
+            const code = String(err?.code || '').toLowerCase();
+            if (code === 'permission-denied' || String(err?.message || '').toLowerCase().includes('insufficient permissions')) {
+                showToast('رفضت الصلاحيات عملية الحفظ — تأكد من تسجيل الدخول وتوفر الجولة');
+                return;
+            }
+            showToast(fallbackMsg);
+        }
+
         function handleFirestoreError(error, operationType, path) {
+            if (isFirestoreQuotaError(error)) {
+                markFirestoreQuotaExhausted(path || operationType);
+            }
             const errInfo = {
                 error: error instanceof Error ? error.message : String(error),
                 authInfo: {
@@ -1257,6 +1306,9 @@
         function getTeamLogoUrl(teamName) {
             if (!teamName) return null;
             const trimmed = String(teamName).trim();
+            if (isLeedsClubName(trimmed)) {
+                return '/assets/leeds-crown-logo.png';
+            }
             const directId = TEAM_LOGO_IDS[trimmed];
             if (directId) {
                 return `https://a.espncdn.com/i/teamlogos/soccer/500/${directId}.png`;
@@ -1284,6 +1336,38 @@
         function renderClubNameHtml(teamName, extraClass = '') {
             const safe = escapeHtml(teamName || '');
             if (isLeedsClubName(teamName)) {
+                const cls = extraClass ? `${extraClass} team-leeds-gold` : 'team-leeds-gold';
+                return `<span class="${cls}">${safe}</span>`;
+            }
+            return extraClass ? `<span class="${extraClass}">${safe}</span>` : safe;
+        }
+
+        function normalizePlayerNameForMatch(name) {
+            return String(name || '')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase()
+                .trim();
+        }
+
+        function isGoldHighlightedPlayer(playerOrName) {
+            if (!playerOrName) return false;
+            const rawName = typeof playerOrName === 'string'
+                ? playerOrName
+                : (playerOrName.webName || playerOrName.n || playerOrName.fullName || playerOrName.name || '');
+            const norm = normalizePlayerNameForMatch(rawName);
+            if (!norm) return false;
+            const id = typeof playerOrName === 'object' ? Number(playerOrName.id) : null;
+            if (id === 334 && norm.includes('muh')) return true;
+            return norm.includes('muhramovic') || norm.includes('muharemovic');
+        }
+
+        function renderPlayerNameHtml(playerOrName, extraClass = '') {
+            const rawName = typeof playerOrName === 'string'
+                ? playerOrName
+                : (playerOrName?.webName || playerOrName?.n || playerOrName?.name || '');
+            const safe = escapeHtml(rawName || '');
+            if (isGoldHighlightedPlayer(playerOrName)) {
                 const cls = extraClass ? `${extraClass} team-leeds-gold` : 'team-leeds-gold';
                 return `<span class="${cls}">${safe}</span>`;
             }
@@ -1623,6 +1707,10 @@
         }
 
         async function ensureCloudReadyForWrite() {
+            if (firestoreQuotaExhausted) {
+                showToast('تم بلوغ الحد اليومي لعمليات الحفظ في قاعدة البيانات — يتجدد تلقائياً غداً');
+                return false;
+            }
             if (!db) {
                 showToast('جاري الاتصال بقاعدة البيانات، حاول مرة أخرى');
                 return false;
@@ -1902,26 +1990,7 @@
         }
 
         function maybeFlushLiveFplToCloudCache() {
-            if (!db || !cloudLeague || !initialSnapshotsLoaded.fplCache) return;
-            const bootMeta = fplCacheMeta.get('bootstrap');
-            if (bootMeta?.source === 'live' && cachedPlSeasonData?.bootstrap) {
-                saveFplCacheToFirestore('bootstrap', null, cachedPlSeasonData.bootstrap, { force: false });
-            }
-            const fixMeta = fplCacheMeta.get('fixtures');
-            if (fixMeta?.source === 'live' && Array.isArray(cachedPlSeasonData?.fixtures) && cachedPlSeasonData.fixtures.length > 0) {
-                saveFplCacheToFirestore('fixtures', null, cachedPlSeasonData.fixtures, { force: false });
-            }
-            fplCatalog.liveByGw.forEach((map, gwNum) => {
-                const cacheId = `live_gw${gwNum}`;
-                const lMeta = fplCacheMeta.get(cacheId);
-                if (lMeta?.source === 'live' && map instanceof Map) {
-                    const elements = [];
-                    map.forEach((entry, pid) => {
-                        elements.push({ id: pid, stats: entry?.stats || {} });
-                    });
-                    saveFplCacheToFirestore('live', gwNum, { elements }, { force: false });
-                }
-            });
+            // Automatic background cache writes inside onSnapshot are disabled to preserve Firestore daily write quota.
         }
 
         function attachFirestoreListeners() {
@@ -1934,12 +2003,11 @@
                         cloudLeague = snap.data();
                     } else {
                         cloudLeague = null;
-                        if (!snap.metadata?.fromCache && isVerifiedAdmin()) {
+                        if (!snap.metadata?.fromCache && isVerifiedAdmin() && !firestoreQuotaExhausted) {
                             seedCloudFromInitialState().catch(console.error);
                         }
                     }
                     rebuildStateFromCloud();
-                    maybeFlushLiveFplToCloudCache();
                 },
                 (error) => {
                     handleFirestoreError(error, OperationType.GET, leaguePath);
@@ -2012,7 +2080,6 @@
                     cloudFplCache.clear();
                     snap.forEach((d) => cloudFplCache.set(d.id, d.data()));
                     hydrateFromCloudFplCache();
-                    maybeFlushLiveFplToCloudCache();
                 },
                 (error) => {
                     console.warn('FPL cache listener error:', error);
@@ -2036,7 +2103,7 @@
                     currentUser = user;
                     updateAuthButtonUI();
                     renderAll();
-                    if (isVerifiedAdmin()) {
+                    if (isVerifiedAdmin() && !firestoreQuotaExhausted) {
                         if (initialSnapshotsLoaded.league && !cloudLeague) {
                             seedCloudFromInitialState().catch(console.error);
                         } else if (areAllInitialSnapshotsLoaded() && cloudLeague) {
@@ -2061,10 +2128,13 @@
             renderAll();
             startLiveClockAndCountdown();
             initFirebase();
-            hydratePlScheduleInMemory();
+            hydratePlScheduleInMemory({ forceRefresh: false });
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState === 'visible') {
                     const nowMs = Date.now();
+                    if (nowMs - lastFullScheduleHydrateAt > 120000) {
+                        hydratePlScheduleInMemory({ forceRefresh: true });
+                    }
                     maybeAutoSyncActiveGameweekScores(nowMs);
                     maybeAutoSyncActiveFantasyPoints(nowMs);
                 }
@@ -2321,17 +2391,19 @@
                 if (gwObj) {
                     showToast(`انتهت الجولة — بدأت توقعات ${toEnglishDigits(gwObj.name)} الآن!`);
                 }
-                if (isVerifiedAdmin() && db && cloudLeague && cloudLeague.activeGwId !== currentGwId) {
+                if (isVerifiedAdmin() && !firestoreQuotaExhausted && db && cloudLeague && cloudLeague.activeGwId !== currentGwId) {
                     updateDoc(doc(db, 'leagues', LEAGUE_ID), {
                         activeGwId: currentGwId,
                         updatedAt: serverTimestamp()
-                    }).catch(() => {});
+                    }).catch((err) => {
+                        if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted(`leagues/${LEAGUE_ID}`);
+                    });
                 }
                 return;
             }
 
             const lastGw = sortedGws[sortedGws.length - 1];
-            if (isVerifiedAdmin() && lastGw && isGameweekEnded(lastGw.id, nowMs, state.fixturesByGw) && lastGw.number < 38) {
+            if (isVerifiedAdmin() && !firestoreQuotaExhausted && lastGw && isGameweekEnded(lastGw.id, nowMs, state.fixturesByGw) && lastGw.number < 38) {
                 const nextNum = lastGw.number + 1;
                 if (db && cloudLeague && !autoAdvancingNextGw && !autoAttemptedGws.has(nextNum)) {
                     autoCreateNextGameweek(nextNum);
@@ -2378,6 +2450,11 @@
 
             if (!state) return;
             const nowMs = now.getTime();
+            if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+                if (!isHydratingSchedule && lastFullScheduleHydrateAt > 0 && nowMs - lastFullScheduleHydrateAt >= 300000) {
+                    hydratePlScheduleInMemory({ forceRefresh: false });
+                }
+            }
             maybeAutoAdvanceWhenEnded(nowMs);
             maybeAutoSyncActiveGameweekScores(nowMs);
             maybeAutoSyncActiveFantasyPoints(nowMs);
@@ -2532,12 +2609,18 @@
             const allowedTabs = ['matches', 'leaderboard', 'fantasy', 'stats'];
             currentTab = allowedTabs.includes(tabName) ? tabName : 'matches';
             updateTabVisibility();
+            if (currentTab === 'matches') {
+                maybeAutoSyncActiveGameweekScores(Date.now());
+            }
             if (currentTab === 'leaderboard') {
                 ensureFantasyLiveForSubmittedGws().then(() => renderLeaderboard());
                 renderLeaderboard();
             }
             if (currentTab === 'fantasy') {
-                ensureFantasyCatalogAndLive(getGwNumberFromId(state.activeGwId));
+                const gwNum = getGwNumberFromId(state.activeGwId);
+                const liveMeta = gwNum ? fplCacheMeta.get(getFplCacheDocId('live', gwNum)) : null;
+                const staleOrNotLive = !liveMeta || liveMeta.source !== 'live' || (Date.now() - (liveMeta.syncedAtMs || 0) > 25000);
+                ensureFantasyCatalogAndLive(gwNum, { forceRefresh: staleOrNotLive, refreshCatalog: !fplCatalog.isLoaded });
                 renderFantasyTab();
             }
             if (currentTab === 'stats') {
@@ -3300,6 +3383,7 @@
                 closeModal('modal-prediction');
                 showToast(`تم حفظ توقع ${predictor}`);
             } catch (err) {
+                showFriendlyFirestoreWriteFailure(err, 'تعذر حفظ التوقع في السحابة، حاول مرة أخرى');
                 handleFirestoreError(err, cloudPredictions.has(predId) ? OperationType.UPDATE : OperationType.CREATE, predPath);
             }
         }
@@ -3771,9 +3855,25 @@
             return { elements: activeElements };
         }
 
+        function computeFplCacheSignature(kind, compactPayload) {
+            if (!compactPayload) return '';
+            if (kind === 'bootstrap') {
+                const evSig = (compactPayload.events || []).map(e => `${e.id}:${e.finished ? 1 : 0}${e.is_current ? 1 : 0}${e.is_next ? 1 : 0}`).join(',');
+                const ptsSum = (compactPayload.elements || []).reduce((s, el) => s + Number(el.total_points || 0) + Number(el.now_cost || 0), 0);
+                return `b:${evSig}:${ptsSum}`;
+            }
+            if (kind === 'fixtures') {
+                return 'f:' + (compactPayload.fixtures || []).map(f => `${f.id}:${f.started ? 1 : 0}${f.finished ? 1 : 0}${f.finished_provisional ? 1 : 0}:${f.team_h_score ?? '-'}-${f.team_a_score ?? '-'}`).join('|');
+            }
+            if (kind === 'live') {
+                return 'l:' + (compactPayload.elements || []).map(el => `${el.id}:${el.stats?.minutes || 0}:${el.stats?.total_points || 0}:${el.stats?.bonus || 0}`).join('|');
+            }
+            return '';
+        }
+
         async function saveFplCacheToFirestore(kind, eventNum, rawData, { force = false } = {}) {
-            if (!db || !cloudLeague) return;
-            // Only cache full fixtures list (never overwrite 380 fixtures with a single-GW 10-fixture response)
+            // Only verified Admin persists fallback FPL snapshots to Firestore, with strict throttling & dedup to protect daily free-tier write units.
+            if (firestoreQuotaExhausted || !isVerifiedAdmin() || !db || !cloudLeague) return;
             if (kind === 'fixtures' && eventNum) {
                 const existingAll = cloudFplCache.get('fixtures')?.payload?.fixtures;
                 if (Array.isArray(existingAll) && existingAll.length >= 20 && Array.isArray(rawData) && rawData.length > 0) {
@@ -3788,11 +3888,17 @@
             const cacheId = getFplCacheDocId(kind, eventNum);
             if (!cacheId) return;
 
+            const minCooldownMs = kind === 'bootstrap'
+                ? (6 * 60 * 60 * 1000)
+                : (kind === 'fixtures' ? (30 * 60 * 1000) : (15 * 60 * 1000));
+            const manualMinMs = kind === 'bootstrap' ? (30 * 60 * 1000) : (5 * 60 * 1000);
+            const effectiveCooldown = force ? manualMinMs : minCooldownMs;
+
             const now = Date.now();
             const lastWrite = lastFplCacheWriteAt.get(cacheId) || 0;
             const existingDoc = cloudFplCache.get(cacheId);
             const existingSyncedAt = Number(existingDoc?.syncedAtMs || 0);
-            if (!force && ((now - lastWrite < 90000) || (now - existingSyncedAt < 90000))) {
+            if ((now - lastWrite < effectiveCooldown) || (now - existingSyncedAt < effectiveCooldown)) {
                 return;
             }
 
@@ -3808,7 +3914,16 @@
             }
             if (!compactPayload) return;
 
+            const sig = computeFplCacheSignature(kind, compactPayload);
+            const existingSig = lastFplCacheSignature.get(cacheId) || (existingDoc?.payload ? computeFplCacheSignature(kind, existingDoc.payload) : '');
+            if (sig && existingSig && sig === existingSig) {
+                lastFplCacheWriteAt.set(cacheId, now);
+                lastFplCacheSignature.set(cacheId, sig);
+                return;
+            }
+
             lastFplCacheWriteAt.set(cacheId, now);
+            lastFplCacheSignature.set(cacheId, sig);
             const cacheRef = doc(db, 'leagues', LEAGUE_ID, 'fplCache', cacheId);
             const syncedAtMs = Math.max(now, existingSyncedAt + 1);
             const uid = getActorUid();
@@ -3845,7 +3960,11 @@
                     }
                 }
             } catch (err) {
-                console.warn(`FPL cache write skipped (${cacheId}):`, err?.message || err);
+                if (isFirestoreQuotaError(err)) {
+                    markFirestoreQuotaExhausted(`fplCache/${cacheId}`);
+                } else {
+                    console.warn(`FPL cache write skipped (${cacheId}):`, err?.message || err);
+                }
             }
         }
 
@@ -3966,34 +4085,39 @@
                 if (cacheId) fplCacheMeta.set(cacheId, { source, syncedAtMs });
             };
 
-            // Tier 1: Same-origin Node /api/fpl/* proxy (12s timeout > server 10s upstream timeout)
+            // Tier 1: Same-origin Node /api/fpl/* proxy (always bypass browser HTTP cache)
             try {
-                const data = await fetchJsonWithTimeout(localUrl, 12000, forceRefresh ? { cache: 'no-store' } : {});
+                const data = await fetchJsonWithTimeout(localUrl, 12000, { cache: 'no-store' });
                 if (!isValidPlApiShape(kind, data)) throw new Error('Invalid local FPL payload');
                 const syncedAtMs = Date.now();
                 recordMeta('live', syncedAtMs);
-                saveFplCacheToFirestore(kind, eventNum, data, { force: forceRefresh });
+                if (isVerifiedAdmin() && !firestoreQuotaExhausted && forceRefresh) {
+                    saveFplCacheToFirestore(kind, eventNum, data, { force: false });
+                }
                 return { data, source: 'live', syncedAtMs };
             } catch (localErr) {
                 // Continue to Tier 2
             }
 
-            // Tier 2: Parallel CORS proxy pool (fast 5s race before falling back to Firestore cache)
+            // Tier 2: Parallel CORS proxy pool (if same-origin proxy unavailable)
             const proxyConfigs = [
+                { url: `https://corsproxy.io/?url=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
                 { url: `https://api.allorigins.win/raw?url=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
                 { url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
                 { url: `https://api.allorigins.win/get?url=${encodeURIComponent(upstreamUrl)}`, wrapped: true }
             ];
             try {
                 const data = await Promise.any(proxyConfigs.map(async (proxy) => {
-                    const resJson = await fetchJsonWithTimeout(proxy.url, 5000);
+                    const resJson = await fetchJsonWithTimeout(proxy.url, 9000, { cache: 'no-store' });
                     const parsed = proxy.wrapped ? JSON.parse(resJson?.contents || 'null') : resJson;
                     if (!isValidPlApiShape(kind, parsed)) throw new Error('Invalid proxy FPL payload');
                     return parsed;
                 }));
                 const syncedAtMs = Date.now();
                 recordMeta('live', syncedAtMs);
-                saveFplCacheToFirestore(kind, eventNum, data, { force: forceRefresh });
+                if (isVerifiedAdmin() && !firestoreQuotaExhausted && forceRefresh) {
+                    saveFplCacheToFirestore(kind, eventNum, data, { force: false });
+                }
                 return { data, source: 'live', syncedAtMs };
             } catch (proxyErr) {
                 // Fall through fast to Tier 3 Shared Firestore Live Cache
@@ -4243,15 +4367,30 @@
             }
         }
 
-        async function hydratePlScheduleInMemory() {
+        function upsertGwFixturesIntoCachedSeason(gwNum, rawEvFixtures) {
+            if (!gwNum || !Array.isArray(rawEvFixtures) || rawEvFixtures.length === 0) return;
+            fplCatalog.fixturesByEvent.set(Number(gwNum), rawEvFixtures);
+            if (!cachedPlSeasonData) {
+                cachedPlSeasonData = { bootstrap: null, fixtures: [] };
+            }
+            const existing = Array.isArray(cachedPlSeasonData.fixtures) ? cachedPlSeasonData.fixtures : [];
+            const byId = new Map(existing.map(f => [Number(f.id), f]));
+            rawEvFixtures.forEach(f => byId.set(Number(f.id), f));
+            cachedPlSeasonData.fixtures = [...byId.values()];
+        }
+
+        async function hydratePlScheduleInMemory({ forceRefresh = false } = {}) {
+            if (isHydratingSchedule) return;
+            isHydratingSchedule = true;
             try {
                 const [bootRes, fixRes] = await Promise.all([
-                    fetchPlApiJsonWithMeta('bootstrap'),
-                    fetchPlApiJsonWithMeta('fixtures')
+                    fetchPlApiJsonWithMeta('bootstrap', null, { forceRefresh }),
+                    fetchPlApiJsonWithMeta('fixtures', null, { forceRefresh })
                 ]);
                 const bootstrap = bootRes?.data;
                 const fixtures = fixRes?.data;
                 if (!bootstrap || !Array.isArray(fixtures)) return;
+                lastFullScheduleHydrateAt = Date.now();
                 cachedPlSeasonData = { bootstrap, fixtures };
                 buildPlCatalogFromBootstrap(bootstrap, fixtures);
                 if (!fplStatsState.isManualEdit) {
@@ -4268,11 +4407,13 @@
                 maybeSyncAdminFantasyLockedPoints();
             } catch (err) {
                 console.warn('PL full schedule hydration skipped:', err);
+            } finally {
+                isHydratingSchedule = false;
             }
         }
 
         function maybeTriggerAdminSeasonSync() {
-            if (!isVerifiedAdmin() || !db || !cloudLeague || !areAllInitialSnapshotsLoaded() || isFullSeasonSyncing || hasAutoSyncedFullSeason) return;
+            if (firestoreQuotaExhausted || !isVerifiedAdmin() || !db || !cloudLeague || !areAllInitialSnapshotsLoaded() || isFullSeasonSyncing || hasAutoSyncedFullSeason) return;
             if (!cachedPlSeasonData || !cachedPlSeasonData.bootstrap || !Array.isArray(cachedPlSeasonData.fixtures)) return;
 
             const teamsMap = buildPlTeamsLookupFromBootstrap(cachedPlSeasonData.bootstrap);
@@ -4307,8 +4448,9 @@
                     const gwData = cloudGameweeks.get(gwId);
                     const officialSet = officialPairsByGw.get(gwId) || new Set();
                     const cloudSet = cloudPairsByGw.get(gwId) || new Set();
-                    const allPairsMatch = officialSet.size === 10 && cloudSet.size === 10 && [...officialSet].every(p => cloudSet.has(p));
-                    if (!gwData || !gwData.deadlineAt || (fixtureCountsByGw.get(gwId) || 0) !== 10 || !allPairsMatch) {
+                    if (officialSet.size === 0) continue;
+                    const allPairsMatch = cloudSet.size === officialSet.size && [...officialSet].every(p => cloudSet.has(p));
+                    if (!gwData || !gwData.deadlineAt || (fixtureCountsByGw.get(gwId) || 0) !== officialSet.size || !allPairsMatch) {
                         needsSync = true;
                         break;
                     }
@@ -4342,10 +4484,10 @@
 
             try {
                 let seasonData = cachedPlSeasonData;
-                if (!seasonData || manual) {
+                if (!seasonData || !seasonData.bootstrap || manual) {
                     const [bootstrap, fixtures] = await Promise.all([
-                        fetchPlApiJson('bootstrap'),
-                        fetchPlApiJson('fixtures')
+                        fetchPlApiJson('bootstrap', null, { forceRefresh: manual }),
+                        fetchPlApiJson('fixtures', null, { forceRefresh: manual })
                     ]);
                     seasonData = { bootstrap, fixtures };
                     cachedPlSeasonData = seasonData;
@@ -4383,7 +4525,6 @@
                     predCountsByFixture.set(p.fixtureId, (predCountsByFixture.get(p.fixtureId) || 0) + 1);
                 });
 
-                // Index existing server fixtures by gwId and canonical club pair to preserve ALL existing fixture IDs & predictions
                 const existingByGw = new Map();
                 serverFixtures.forEach((fData, fId) => {
                     if (!existingByGw.has(fData.gwId)) existingByGw.set(fData.gwId, []);
@@ -4407,23 +4548,31 @@
 
                     const firstKickoffStr = apiList.find(f => f.kickoff_time)?.kickoff_time;
                     const firstKoMs = firstKickoffStr ? new Date(firstKickoffStr).getTime() : NaN;
-                    const deadlineAt = !Number.isNaN(firstKoMs)
-                        ? Timestamp.fromDate(new Date(firstKoMs - (90 * 60 * 1000)))
-                        : null;
+                    const deadlineMs = !Number.isNaN(firstKoMs) ? (firstKoMs - (90 * 60 * 1000)) : null;
+                    const deadlineAt = deadlineMs !== null ? Timestamp.fromDate(new Date(deadlineMs)) : null;
                     const gwName = (GW_ARABIC_NAMES[gwNum] || `الجولة ${gwNum}`).slice(0, 60);
                     const gwRef = doc(db, 'leagues', LEAGUE_ID, 'gameweeks', gwId);
 
-                    if (serverGameweeks.has(gwId)) {
-                        gwOps.push({
-                            type: 'update',
-                            ref: gwRef,
-                            data: {
-                                number: gwNum,
-                                name: gwName,
-                                ...(deadlineAt ? { deadlineAt } : {}),
-                                updatedAt: serverTimestamp()
-                            }
-                        });
+                    const existingGwDoc = serverGameweeks.get(gwId);
+                    if (existingGwDoc) {
+                        const existingDlMs = existingGwDoc.deadlineAt && typeof existingGwDoc.deadlineAt.toMillis === 'function'
+                            ? existingGwDoc.deadlineAt.toMillis()
+                            : null;
+                        const gwChanged = existingGwDoc.number !== gwNum
+                            || existingGwDoc.name !== gwName
+                            || (deadlineMs !== null && existingDlMs !== deadlineMs);
+                        if (gwChanged) {
+                            gwOps.push({
+                                type: 'update',
+                                ref: gwRef,
+                                data: {
+                                    number: gwNum,
+                                    name: gwName,
+                                    ...(deadlineAt ? { deadlineAt } : {}),
+                                    updatedAt: serverTimestamp()
+                                }
+                            });
+                        }
                     } else {
                         gwOps.push({
                             type: 'set',
@@ -4488,21 +4637,30 @@
                         const actualB = hasApiScore ? Math.max(0, Math.min(20, Math.round(parsedScoreB))) : prevActualB;
 
                         const fRef = doc(db, 'leagues', LEAGUE_ID, 'fixtures', targetFixtureId);
-                        if (serverFixtures.has(targetFixtureId)) {
-                            fixtureAndLeagueOps.push({
-                                type: 'update',
-                                ref: fRef,
-                                data: {
-                                    kickoffISO,
-                                    orderIndex,
-                                    teamA,
-                                    teamB,
-                                    actualA,
-                                    actualB,
-                                    updatedByUid: actorUid,
-                                    updatedAt: serverTimestamp()
-                                }
-                            });
+                        const existingFixDoc = serverFixtures.get(targetFixtureId);
+                        if (existingFixDoc) {
+                            const fixChanged = existingFixDoc.kickoffISO !== kickoffISO
+                                || existingFixDoc.orderIndex !== orderIndex
+                                || existingFixDoc.teamA !== teamA
+                                || existingFixDoc.teamB !== teamB
+                                || (existingFixDoc.actualA ?? null) !== (actualA ?? null)
+                                || (existingFixDoc.actualB ?? null) !== (actualB ?? null);
+                            if (fixChanged) {
+                                fixtureAndLeagueOps.push({
+                                    type: 'update',
+                                    ref: fRef,
+                                    data: {
+                                        kickoffISO,
+                                        orderIndex,
+                                        teamA,
+                                        teamB,
+                                        actualA,
+                                        actualB,
+                                        updatedByUid: actorUid,
+                                        updatedAt: serverTimestamp()
+                                    }
+                                });
+                            }
                         } else {
                             fixtureAndLeagueOps.push({
                                 type: 'set',
@@ -4524,7 +4682,6 @@
                         }
                     });
 
-                    // Remove any duplicate or wrong extra fixtures so each GW holds strictly the 10 official PL matches
                     existingGwFixtures.forEach(item => {
                         if (!keptIds.has(item.id)) {
                             fixtureAndLeagueOps.push({
@@ -4560,7 +4717,9 @@
                 showToast('تمت مزامنة وجدولة الجولات 1 إلى 38 مع الحفاظ على جميع التوقعات والنتائج');
             } catch (err) {
                 console.error('Full season sync failed:', err);
-                if (manual) {
+                if (isFirestoreQuotaError(err)) {
+                    markFirestoreQuotaExhausted('syncAllGameweeks');
+                } else if (manual) {
                     showToast('تعذرت مزامنة الجولات من Premier League API حالياً');
                 }
             } finally {
@@ -4595,13 +4754,16 @@
 
             try {
                 const [fixRes, teamsMap] = await Promise.all([
-                    fetchPlApiJsonWithMeta('fixtures', gwNum, { forceRefresh: manual }),
+                    fetchPlApiJsonWithMeta('fixtures', gwNum, { forceRefresh: true }),
                     getPlTeamsLookup()
                 ]);
                 const rawFixtures = fixRes?.data;
                 if (!Array.isArray(rawFixtures) || rawFixtures.length === 0) {
                     throw new Error('No PL fixtures returned');
                 }
+
+                // Persist fresh API fixtures into cachedPlSeasonData so Firestore snapshot rebuilds never revert live scores!
+                upsertGwFixturesIntoCachedSeason(gwNum, rawFixtures);
 
                 const byPair = new Map();
                 rawFixtures.forEach(f => {
@@ -4612,10 +4774,11 @@
                     }
                 });
 
-                const canPersistCloud = isVerifiedAdmin() && Boolean(db);
+                const canPersistCloud = isVerifiedAdmin() && !firestoreQuotaExhausted && Boolean(db);
                 const actorUid = getActorUid();
                 const batch = canPersistCloud ? writeBatch(db) : null;
                 let updatedCount = 0;
+                let cloudBatchCount = 0;
 
                 localFixtures.forEach((m) => {
                     const pairKey = `${normalizeClubMatchKey(m.teamA)}__${normalizeClubMatchKey(m.teamB)}`;
@@ -4638,6 +4801,7 @@
                             m.actualB = newB;
                             updatedCount++;
                             if (batch && cloudFixtures.has(m.id)) {
+                                cloudBatchCount++;
                                 batch.update(doc(db, 'leagues', LEAGUE_ID, 'fixtures', m.id), {
                                     actualA: newA,
                                     actualB: newB,
@@ -4649,11 +4813,17 @@
                     }
                 });
 
-                if (batch && updatedCount > 0) {
+                if (batch && cloudBatchCount > 0) {
                     try {
                         await batch.commit();
                     } catch (err) {
-                        handleFirestoreError(err, OperationType.WRITE, `leagues/${LEAGUE_ID}/fixtures`);
+                        if (isFirestoreQuotaError(err)) {
+                            markFirestoreQuotaExhausted(`leagues/${LEAGUE_ID}/fixtures`);
+                        } else if (manual) {
+                            handleFirestoreError(err, OperationType.WRITE, `leagues/${LEAGUE_ID}/fixtures`);
+                        } else {
+                            console.warn('Background fixture cloud sync skipped:', err?.message || err);
+                        }
                     }
                 }
 
@@ -5206,7 +5376,9 @@
             if (btn) {
                 btn.onclick = () => {
                     closeModal('modal-confirm');
-                    onConfirm();
+                    Promise.resolve(onConfirm()).catch((err) => {
+                        console.error('Confirm action failed:', err);
+                    });
                 };
             }
             openModal('modal-confirm');
@@ -6309,14 +6481,20 @@
                             fixtures: Array.isArray(fixtures) ? fixtures : (cachedPlSeasonData?.fixtures || [])
                         };
                         buildPlCatalogFromBootstrap(bootstrap, cachedPlSeasonData.fixtures);
+                        if (Array.isArray(cachedPlSeasonData.fixtures) && cachedPlSeasonData.fixtures.length > 0) {
+                            mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: true });
+                        }
                     }
                 })());
-            } else if (gwNum && gwNum >= 1 && gwNum <= 38 && forceRefresh) {
-                // Fast single-GW fixtures refresh (~3 KB) so started/finished match flags stay accurate for auto-subs
+            } else if (gwNum && gwNum >= 1 && gwNum <= 38) {
+                // Fast single-GW fixtures refresh (~3 KB) so started/finished match flags & live states stay accurate
                 tasks.push((async () => {
                     const evRes = await fetchPlApiJsonWithMeta('fixtures', gwNum, { forceRefresh: true }).catch(() => null);
                     if (evRes && Array.isArray(evRes.data) && evRes.data.length > 0) {
-                        fplCatalog.fixturesByEvent.set(gwNum, evRes.data);
+                        upsertGwFixturesIntoCachedSeason(gwNum, evRes.data);
+                        if (cachedPlSeasonData?.bootstrap) {
+                            mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: true });
+                        }
                     }
                 })());
             }
@@ -6484,6 +6662,21 @@
             };
         }
 
+        function getPlayerMatchUiState(teamId, gwNum, playerStats = null) {
+            const evFixtures = gwNum ? (fplCatalog.fixturesByEvent.get(Number(gwNum)) || []) : [];
+            if (evFixtures.length > 0) {
+                const teamFixs = getTeamFixturesInGw(teamId, gwNum);
+                if (teamFixs.length === 0) return 'upcoming'; // Blank GW -> no match started
+                if (teamFixs.some(x => x.started && !x.finished)) return 'live';
+                if (teamFixs.some(x => x.finished || x.started)) return 'finished';
+                return 'upcoming';
+            }
+            if (gwNum && fplCatalog.liveByGw.has(Number(gwNum)) && Number(playerStats?.minutes || 0) > 0) {
+                return 'finished';
+            }
+            return 'upcoming';
+        }
+
         function computeSquadGwPoints(squadDoc, gwId) {
             if (!squadDoc || !Array.isArray(squadDoc.playerIds) || squadDoc.playerIds.length !== 15) {
                 return { totalPoints: 0, benchPoints: 0, status: 'pending', effectiveCaptainId: null, vcActivated: false, subbedInIds: new Set(), subbedOutIds: new Set(), playerScores: new Map(), effectiveStarters: [] };
@@ -6514,6 +6707,7 @@
                 const teamFixs = gwNum ? getTeamFixturesInGw(meta.teamId, gwNum) : [];
                 const teamFinished = teamFixs.length === 0 || teamFixs.every(x => x.finished);
                 const teamStarted = teamFixs.some(x => x.started || x.finished);
+                const matchState = getPlayerMatchUiState(meta.teamId, gwNum, stats);
                 return {
                     ...meta,
                     minutes: mins,
@@ -6521,7 +6715,8 @@
                     stats,
                     explain: liveEntry?.explain || [],
                     teamFinished,
-                    teamStarted
+                    teamStarted,
+                    matchState
                 };
             });
 
@@ -6549,7 +6744,6 @@
             const outfieldBench = bench.slice(1);
             for (const bPlayer of outfieldBench) {
                 if (bPlayer.minutes <= 0) continue;
-                // Find first eligible DNP starter slot whose replacement preserves valid FPL formation (>=3 DEF, >=2 MID, >=1 FWD)
                 let chosenReplacePos = -1;
                 for (let k = 0; k < dnpStarterIndices.length; k++) {
                     const xiIdx = dnpStarterIndices[k];
@@ -6649,8 +6843,9 @@
         }
 
         async function maybeSyncAdminFantasyLockedPoints() {
-            if (!isVerifiedAdmin() || !db || !cloudLeague || !fplCatalog.isLoaded) return;
+            if (firestoreQuotaExhausted || !isVerifiedAdmin() || !db || !cloudLeague || !fplCatalog.isLoaded) return;
             for (const [squadId, sq] of cloudFantasySquads.entries()) {
+                if (firestoreQuotaExhausted) break;
                 const gwNum = getGwNumberFromId(sq.gwId);
                 if (!gwNum || !fplCatalog.liveByGw.has(gwNum)) continue;
                 const computed = computeSquadGwPoints(sq, sq.gwId);
@@ -6666,6 +6861,10 @@
                         });
                     } catch (err) {
                         fantasyUiState.syncedSquadPointSnapshots.delete(snapKey);
+                        if (isFirestoreQuotaError(err)) {
+                            markFirestoreQuotaExhausted(`fantasySquads/${squadId}`);
+                            break;
+                        }
                         console.warn('Fantasy points snapshot sync failed:', squadId, err);
                     }
                 } else {
@@ -6734,7 +6933,7 @@
                 starterIds.has(draft.viceCaptainId)
             );
 
-            const isValidToSubmit = count === 15 && remainingTenths >= 0 && formationValid && quotasValid && clubCapValid && captainsValid;
+            const isValidToSubmit = count === 15 && selectedIds.size === 15 && remainingTenths >= 0 && formationValid && quotasValid && clubCapValid && captainsValid;
             const formationLabel = `${xiPosCounts[2]}-${xiPosCounts[3]}-${xiPosCounts[4]}`;
 
             return {
@@ -6926,10 +7125,12 @@
                 const liveInfo = scoreResult.playerScores.get(Number(pid));
                 const fixTag = getTeamFixtureTag(base.teamId, gwNum);
                 const hasLive = Boolean(fplCatalog.liveByGw.get(gwNum));
+                const matchState = liveInfo ? liveInfo.matchState : getPlayerMatchUiState(base.teamId, gwNum, null);
                 return {
                     ...base,
                     fixTag,
                     hasLive,
+                    matchState,
                     points: liveInfo ? liveInfo.displayPoints : null,
                     minutes: liveInfo ? liveInfo.minutes : 0,
                     isCap: Number(pid) === Number(scoreResult.effectiveCaptainId),
@@ -6960,23 +7161,42 @@
                         ? `<span class="w-4 h-4 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center shadow" title="خرج لعدم المشاركة"><i class="fa-solid fa-arrow-down"></i></span>`
                         : '');
 
-                const footerMetaHtml = p.hasLive
-                    ? `<div class="text-[10px] sm:text-[11px] font-extrabold text-pl-purple leading-tight tabular-nums">${Number(p.points || 0)} pts</div>
-                       <div class="text-[9px] sm:text-[10px] font-semibold text-slate-600 leading-tight whitespace-normal break-words">${renderFixtureTagHtml(p.fixTag.text)}</div>`
-                    : `<div class="text-[9px] sm:text-[10px] font-semibold text-slate-700 leading-tight whitespace-normal break-words">${renderFixtureTagHtml(p.fixTag.text)}</div>`;
+                const isLiveMatch = p.matchState === 'live';
+                const isFinishedMatch = p.matchState === 'finished';
+                const footerCardClass = isLiveMatch
+                    ? 'w-full bg-rose-600 text-white fpl-live-card px-1 py-1 text-center leading-tight mt-0.5 space-y-0.5'
+                    : 'w-full bg-white text-slate-900 px-1 py-1 text-center leading-tight mt-0.5 space-y-0.5';
+                const nameClass = isLiveMatch
+                    ? 'text-[10px] sm:text-[11px] font-bold text-white truncate'
+                    : 'text-[10px] sm:text-[11px] font-bold truncate';
+                const pointsLineHtml = isLiveMatch
+                    ? `<div class="text-[10px] sm:text-[11px] font-extrabold text-white leading-tight tabular-nums">${Number(p.points || 0)} pts</div>`
+                    : (isFinishedMatch
+                        ? `<div class="text-[10px] sm:text-[11px] font-extrabold text-pl-purple leading-tight tabular-nums">${Number(p.points || 0)} pts</div>`
+                        : `<div class="text-[10px] sm:text-[11px] font-extrabold text-slate-500 leading-tight tabular-nums">-</div>`);
+                const fixtureClass = isLiveMatch
+                    ? 'text-[9px] sm:text-[10px] font-semibold text-white/90 leading-tight whitespace-normal break-words'
+                    : 'text-[9px] sm:text-[10px] font-semibold text-slate-600 leading-tight whitespace-normal break-words';
+                const footerMetaHtml = `
+                    ${pointsLineHtml}
+                    <div class="${fixtureClass}">${renderFixtureTagHtml(p.fixTag.text)}</div>
+                `;
+                const btnBorderClass = isLiveMatch
+                    ? 'border-rose-400 ring-1 ring-rose-500/50'
+                    : (p.subbedIn ? 'border-pl-mint' : (p.subbedOut ? 'border-rose-400/70 opacity-75' : 'border-white/20'));
 
                 return `
                     <div class="flex flex-col items-center min-w-0">
                         ${benchLabel ? `<div class="text-[10px] font-bold text-white/95 underline underline-offset-2 mb-1">${benchLabel}</div>` : ''}
-                        <button type="button" onclick="openFantasyPlayerInfoModal(${p.id})" class="group relative w-[74px] sm:w-[98px] rounded-lg bg-white/10 hover:bg-white/20 border ${p.subbedIn ? 'border-pl-mint' : (p.subbedOut ? 'border-rose-400/70 opacity-75' : 'border-white/20')} pt-1.5 pb-0 flex flex-col items-center overflow-hidden shadow-md transition active:scale-95">
+                        <button type="button" onclick="openFantasyPlayerInfoModal(${p.id})" class="group relative w-[74px] sm:w-[98px] rounded-lg bg-white/10 hover:bg-white/20 border ${btnBorderClass} pt-1.5 pb-0 flex flex-col items-center overflow-hidden shadow-md transition active:scale-95">
                             <div class="absolute top-1 left-1 flex flex-col gap-0.5 z-10">
                                 ${renderPlayerAvailabilityBadge(p)}
                                 ${badgeHtml}
                                 ${subBadge}
                             </div>
                             ${renderPlayerShirtGraphic(p, 'w-11 h-11 sm:w-14 sm:h-14')}
-                            <div class="w-full bg-white text-slate-900 px-1 py-1 text-center leading-tight mt-0.5 space-y-0.5">
-                                <div class="text-[10px] sm:text-[11px] font-bold truncate">${escapeHtml(p.webName)}</div>
+                            <div class="${footerCardClass}">
+                                <div class="${nameClass} ${isGoldHighlightedPlayer(p) ? 'team-leeds-gold' : ''}">${escapeHtml(p.webName)}</div>
                                 ${footerMetaHtml}
                             </div>
                         </button>
@@ -7062,7 +7282,7 @@
                             </div>
                             ${renderPlayerShirtGraphic(player, 'w-11 h-11 sm:w-14 sm:h-14')}
                             <div class="w-full bg-white text-slate-900 px-1 py-1 text-center leading-tight mt-0.5 space-y-0.5">
-                                <div class="text-[10px] sm:text-[11px] font-bold truncate">${escapeHtml(player.webName)}</div>
+                                <div class="text-[10px] sm:text-[11px] font-bold truncate ${isGoldHighlightedPlayer(player) ? 'team-leeds-gold' : ''}">${escapeHtml(player.webName)}</div>
                                 <div class="text-[9.5px] sm:text-[10.5px] font-extrabold text-pl-purple leading-tight tabular-nums">${formatTenthsMillions(player.cost)}</div>
                                 <div class="text-[9px] sm:text-[10px] font-semibold ${fixTag.isBlank ? 'text-rose-600' : 'text-slate-600'} leading-tight whitespace-normal break-words">${renderFixtureTagHtml(fixTag.text)}</div>
                             </div>
@@ -7097,8 +7317,8 @@
                     <!-- Quick Draft Actions -->
                     <div class="flex flex-wrap items-center gap-2">
                         <button type="button" onclick="autoPickFantasyDraft()" class="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-pl-cyan/40 text-pl-cyan text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95">
-                            <i class="fa-solid fa-wand-magic-sparkles"></i>
-                            <span>تعبئة تلقائية (Auto Pick)</span>
+                            <i class="fa-solid fa-dice"></i>
+                            <span>اختيار عشوائي (Random Pick)</span>
                         </button>
                         <button type="button" onclick="clearFantasyDraft()" class="min-h-[44px] px-3.5 py-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-gray-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95">
                             <i class="fa-solid fa-eraser text-rose-400"></i>
@@ -7241,7 +7461,7 @@
             const btnsEl = document.getElementById('fantasy-slot-action-buttons');
             if (!headerEl || !btnsEl) return;
             headerEl.innerHTML = `
-                <h3 class="text-sm sm:text-base font-bold text-white">${escapeHtml(player.webName)}</h3>
+                <h3 class="text-sm sm:text-base font-bold text-white ${isGoldHighlightedPlayer(player) ? 'team-leeds-gold' : ''}">${escapeHtml(player.webName)}</h3>
                 <p class="text-[11px] text-ios-subtle">${renderClubNameHtml(player.clubArabic)} · ${FANTASY_POS_AR[player.elementType]} · ${formatTenthsMillions(player.cost)}</p>
             `;
 
@@ -7386,17 +7606,23 @@
             }
 
             const q = fantasyUiState.pickerSearch.trim().toLowerCase();
+            const qNorm = normalizePlayerNameForMatch(q);
             let pool = fplCatalog.playersList.filter(p => p.elementType === targetPos);
             if (fantasyUiState.pickerClub !== 'ALL') {
                 pool = pool.filter(p => String(p.teamId) === String(fantasyUiState.pickerClub));
             }
             if (q) {
-                pool = pool.filter(p =>
-                    p.webName.toLowerCase().includes(q) ||
-                    p.fullName.toLowerCase().includes(q) ||
-                    p.clubArabic.toLowerCase().includes(q) ||
-                    p.clubShort.toLowerCase().includes(q)
-                );
+                pool = pool.filter(p => {
+                    const webNorm = normalizePlayerNameForMatch(p.webName);
+                    const fullNorm = normalizePlayerNameForMatch(p.fullName);
+                    return p.webName.toLowerCase().includes(q) ||
+                        p.fullName.toLowerCase().includes(q) ||
+                        webNorm.includes(qNorm) ||
+                        fullNorm.includes(qNorm) ||
+                        (qNorm.includes('muhram') && (webNorm.includes('muharem') || fullNorm.includes('muharem'))) ||
+                        p.clubArabic.toLowerCase().includes(q) ||
+                        p.clubShort.toLowerCase().includes(q);
+                });
             }
 
             pool = [...pool].sort((a, b) => {
@@ -7430,7 +7656,7 @@
                             ${renderPlayerShirtGraphic(p, 'w-9 h-9 shrink-0')}
                             <div class="min-w-0">
                                 <div class="flex items-center gap-1.5">
-                                    <span class="text-xs sm:text-sm font-bold text-white truncate">${escapeHtml(p.webName)}</span>
+                                    <span class="text-xs sm:text-sm font-bold text-white truncate ${isGoldHighlightedPlayer(p) ? 'team-leeds-gold' : ''}">${escapeHtml(p.webName)}</span>
                                     ${renderPlayerAvailabilityBadge(p)}
                                 </div>
                                 <div class="text-[10px] text-ios-subtle flex items-center gap-1.5 tabular-nums">
@@ -7476,59 +7702,121 @@
             renderFantasyTab();
         }
 
+        function pickUniformRandomInt(maxExclusive) {
+            if (maxExclusive <= 1) return 0;
+            try {
+                if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+                    const arr = new Uint32Array(1);
+                    crypto.getRandomValues(arr);
+                    return arr[0] % maxExclusive;
+                }
+            } catch (e) {}
+            return Math.floor(Math.random() * maxExclusive);
+        }
+
+        function shuffleCopyArray(items) {
+            const arr = [...items];
+            for (let i = arr.length - 1; i > 0; i--) {
+                const j = pickUniformRandomInt(i + 1);
+                [arr[i], arr[j]] = [arr[j], arr[i]];
+            }
+            return arr;
+        }
+
         async function autoPickFantasyDraft() {
             if (!fplCatalog.isLoaded) {
                 await ensureFantasyCatalogAndLive(getGwNumberFromId(state.activeGwId));
             }
-            if (!fplCatalog.isLoaded) {
+            if (!fplCatalog.isLoaded || fplCatalog.playersList.length === 0) {
                 showToast('جاري تحميل قائمة اللاعبين، حاول بعد لحظة');
                 return;
             }
 
-            const draft = createEmptyFantasyDraft();
-            const clubCounts = {};
-            const usedIds = new Set();
-            let remaining = FANTASY_BUDGET_TENTHS;
+            // Compute minimum available player cost per position so budget reservations are exact
+            const minPosCost = { 1: 45, 2: 45, 3: 45, 4: 45 };
+            [1, 2, 3, 4].forEach(pos => {
+                const costs = fplCatalog.playersList
+                    .filter(p => p.elementType === pos && Number.isFinite(p.cost))
+                    .map(p => p.cost);
+                if (costs.length > 0) minPosCost[pos] = Math.min(...costs);
+            });
 
-            // Reserve budget per remaining slot (min £4.5m per empty slot to ensure feasibility)
-            const slotsOrder = [0, 11, 1, 2, 3, 4, 12, 5, 6, 7, 8, 13, 9, 10, 14];
-            for (let step = 0; step < slotsOrder.length; step++) {
-                const sIdx = slotsOrder[step];
-                const pos = DEFAULT_FANTASY_SLOT_POSITIONS[sIdx];
-                const slotsLeftAfter = slotsOrder.length - 1 - step;
-                const maxAllowedCost = remaining - (slotsLeftAfter * 45);
-                const candidate = fplCatalog.playersList.find(p =>
-                    p.elementType === pos &&
-                    !usedIds.has(p.id) &&
-                    p.status === 'a' &&
-                    (clubCounts[p.teamId] || 0) < 3 &&
-                    p.cost <= maxAllowedCost &&
-                    (step < 5 ? p.cost <= Math.max(55, Math.floor(maxAllowedCost * 0.35)) : true)
-                ) || fplCatalog.playersList.find(p =>
-                    p.elementType === pos &&
-                    !usedIds.has(p.id) &&
-                    (clubCounts[p.teamId] || 0) < 3 &&
-                    p.cost <= maxAllowedCost
-                );
+            const allSlots = Array.from({ length: 15 }, (_, idx) => idx);
+            let pickedDraft = null;
 
-                if (!candidate) {
-                    showToast('تعذر إكمال التعبئة التلقائية ضمن الميزانية');
-                    return;
+            for (let attempt = 0; attempt < 20 && !pickedDraft; attempt++) {
+                const draft = createEmptyFantasyDraft();
+                const clubCounts = {};
+                const usedIds = new Set();
+                let remaining = FANTASY_BUDGET_TENTHS;
+                const slotsOrder = shuffleCopyArray(allSlots);
+                let failed = false;
+
+                for (let step = 0; step < slotsOrder.length; step++) {
+                    const sIdx = slotsOrder[step];
+                    const pos = DEFAULT_FANTASY_SLOT_POSITIONS[sIdx];
+                    let reserveNeeded = 0;
+                    for (let r = step + 1; r < slotsOrder.length; r++) {
+                        const rPos = DEFAULT_FANTASY_SLOT_POSITIONS[slotsOrder[r]];
+                        reserveNeeded += minPosCost[rPos] || 45;
+                    }
+                    const maxAllowedCost = remaining - reserveNeeded;
+
+                    let pool = fplCatalog.playersList.filter(p =>
+                        p.elementType === pos &&
+                        !usedIds.has(p.id) &&
+                        p.status === 'a' &&
+                        (clubCounts[p.teamId] || 0) < 3 &&
+                        p.cost <= maxAllowedCost
+                    );
+                    if (pool.length === 0) {
+                        pool = fplCatalog.playersList.filter(p =>
+                            p.elementType === pos &&
+                            !usedIds.has(p.id) &&
+                            (clubCounts[p.teamId] || 0) < 3 &&
+                            p.cost <= maxAllowedCost
+                        );
+                    }
+                    if (pool.length === 0) {
+                        failed = true;
+                        break;
+                    }
+
+                    // Keep later slots feasible if remaining budget tightens on early random picks
+                    const slotsLeft = slotsOrder.length - step;
+                    const softTargetMax = slotsLeft > 4
+                        ? Math.max(minPosCost[pos] + 15, Math.min(maxAllowedCost, Math.floor((remaining / slotsLeft) * 1.65)))
+                        : maxAllowedCost;
+                    const balancedPool = pool.filter(p => p.cost <= softTargetMax);
+                    const finalPool = balancedPool.length > 0 ? balancedPool : pool;
+
+                    const candidate = finalPool[pickUniformRandomInt(finalPool.length)];
+                    draft.slots[sIdx] = candidate;
+                    usedIds.add(candidate.id);
+                    clubCounts[candidate.teamId] = (clubCounts[candidate.teamId] || 0) + 1;
+                    remaining -= candidate.cost;
                 }
-                draft.slots[sIdx] = candidate;
-                usedIds.add(candidate.id);
-                clubCounts[candidate.teamId] = (clubCounts[candidate.teamId] || 0) + 1;
-                remaining -= candidate.cost;
+
+                if (!failed && remaining >= 0 && usedIds.size === 15) {
+                    pickedDraft = draft;
+                }
             }
 
-            const startersSorted = draft.slots.slice(0, 11).filter(Boolean).sort((a, b) => b.totalPoints - a.totalPoints);
-            draft.captainId = startersSorted[0]?.id || null;
-            draft.viceCaptainId = startersSorted[1]?.id || null;
+            if (!pickedDraft) {
+                showToast('تعذر إكمال الاختيار العشوائي ضمن الميزانية، حاول مرة أخرى');
+                return;
+            }
 
-            fantasyUiState.draftsByKey[getDraftKey(state.activeGwId, fantasyUiState.selectedPredictor)] = draft;
+            const startersPool = shuffleCopyArray(pickedDraft.slots.slice(0, 11).filter(Boolean));
+            const activeStarters = startersPool.filter(p => p.status === 'a');
+            const capCandidates = activeStarters.length >= 2 ? activeStarters : startersPool;
+            pickedDraft.captainId = capCandidates[0]?.id || null;
+            pickedDraft.viceCaptainId = capCandidates[1]?.id || startersPool.find(p => p.id !== pickedDraft.captainId)?.id || null;
+
+            fantasyUiState.draftsByKey[getDraftKey(state.activeGwId, fantasyUiState.selectedPredictor)] = pickedDraft;
             fantasyUiState.swapSourceIdx = null;
             renderFantasyTab();
-            showToast('تم إنشاء تشكيلة مقترحة ضمن 100.0m — يمكنك تعديلها قبل الاعتماد');
+            showToast('تم اختيار تشكيلة عشوائية ضمن 100.0m — يمكنك تعديلها قبل الاعتماد');
         }
 
         function clearFantasyDraft() {
@@ -7561,12 +7849,19 @@
             );
         }
 
+        let isSavingFantasySquad = false;
+
         async function persistFantasySquad(gwId, predictorName, draft, stats, isAdminEditing) {
+            if (isSavingFantasySquad) return;
             if (!canEditPredictionsForGw(gwId)) {
                 showToast('انتهى الديدلاين لهذه الجولة — التعديل متاح للمشرف فقط');
                 return;
             }
             if (!(await ensureCloudReadyForWrite())) return;
+            if (!gwId || !predictorName || !Array.isArray(draft?.slots) || draft.slots.some(p => !p)) {
+                showToast('أكمل اختيار جميع اللاعبين الـ 15 أولاً');
+                return;
+            }
 
             const squadId = makeFantasySquadDocId(gwId, predictorName);
             const squadPath = `leagues/${LEAGUE_ID}/fantasySquads/${squadId}`;
@@ -7582,31 +7877,58 @@
                 };
             });
 
-            const existingDoc = cloudFantasySquads.get(squadId);
+            if (playerIds.length !== 15 || Object.keys(playerMeta).length !== 15) {
+                showToast('تأكد من عدم تكرار اللاعبين في التشكيلة (15 لاعباً مختلفاً)');
+                return;
+            }
+
+            let existingDoc = cloudFantasySquads.get(squadId) || null;
+            if (!existingDoc && isVerifiedAdmin() && db) {
+                const serverSnap = await getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId)).catch(() => null);
+                if (serverSnap && serverSnap.exists()) {
+                    existingDoc = serverSnap.data();
+                    cloudFantasySquads.set(squadId, existingDoc);
+                }
+            }
+
             if (existingDoc && !isVerifiedAdmin()) {
                 showToast('تم تسليم هذه التشكيلة مسبقاً ولا يمكن تعديلها إلا عبر المشرف');
                 return;
             }
 
+            isSavingFantasySquad = true;
+            const squadRef = doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId);
+            const actorUid = getActorUid();
+
             try {
-                if (existingDoc && isAdminEditing && isVerifiedAdmin()) {
-                    await updateDoc(doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId), {
+                if (existingDoc && isVerifiedAdmin()) {
+                    await updateDoc(squadRef, {
                         budgetCap: FANTASY_BUDGET_TENTHS,
-                        totalCost: stats.totalCost,
+                        totalCost: Number(stats.totalCost),
                         playerIds,
                         playerMeta,
                         captainId: Number(draft.captainId),
                         viceCaptainId: Number(draft.viceCaptainId),
                         updatedAt: serverTimestamp()
                     });
+                    cloudFantasySquads.set(squadId, {
+                        ...existingDoc,
+                        budgetCap: FANTASY_BUDGET_TENTHS,
+                        totalCost: Number(stats.totalCost),
+                        playerIds,
+                        playerMeta,
+                        captainId: Number(draft.captainId),
+                        viceCaptainId: Number(draft.viceCaptainId)
+                    });
+                    delete fantasyUiState.draftsByKey[getDraftKey(gwId, predictorName)];
                     fantasyUiState.adminEditingSquadId = null;
                     showToast(`تم حفظ تعديلات تشكيلة ${predictorName}`);
                 } else {
-                    await setDoc(doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId), {
+                    const squadPayload = {
                         gwId,
                         predictorName: predictorName.slice(0, 60),
                         budgetCap: FANTASY_BUDGET_TENTHS,
-                        totalCost: stats.totalCost,
+                        totalCost: Number(stats.totalCost),
                         playerIds,
                         playerMeta,
                         captainId: Number(draft.captainId),
@@ -7614,17 +7936,62 @@
                         lockedPoints: null,
                         pointsStatus: 'pending',
                         isPublicLeague: true,
-                        authorUid: getActorUid(),
+                        authorUid: actorUid,
                         createdAt: serverTimestamp(),
                         updatedAt: serverTimestamp()
+                    };
+
+                    // Ensure parent gameweek exists in Firestore atomically when Admin creates a squad for a GW not yet synced
+                    if (isVerifiedAdmin() && !cloudGameweeks.has(gwId)) {
+                        const gwRef = doc(db, 'leagues', LEAGUE_ID, 'gameweeks', gwId);
+                        const gwSnap = await getDocFromServer(gwRef).catch(() => null);
+                        if (!gwSnap || !gwSnap.exists()) {
+                            const gwNum = getGwNumberFromId(gwId) || 1;
+                            const gwName = (GW_ARABIC_NAMES[gwNum] || `الجولة ${gwNum}`).slice(0, 60);
+                            const gwFixtures = state.fixturesByGw[gwId] || [];
+                            const sortedKOs = gwFixtures
+                                .map(f => new Date(f.kickoffISO).getTime())
+                                .filter(t => !Number.isNaN(t))
+                                .sort((a, b) => a - b);
+                            const deadlineAt = sortedKOs.length > 0
+                                ? Timestamp.fromDate(new Date(sortedKOs[0] - (90 * 60 * 1000)))
+                                : null;
+                            const batch = writeBatch(db);
+                            batch.set(gwRef, {
+                                number: gwNum,
+                                name: gwName,
+                                ...(deadlineAt ? { deadlineAt } : {}),
+                                isPublicLeague: true,
+                                createdByUid: actorUid,
+                                createdAt: serverTimestamp(),
+                                updatedAt: serverTimestamp()
+                            });
+                            batch.set(squadRef, squadPayload);
+                            await batch.commit();
+                        } else {
+                            await setDoc(squadRef, squadPayload);
+                        }
+                    } else {
+                        await setDoc(squadRef, squadPayload);
+                    }
+
+                    cloudFantasySquads.set(squadId, {
+                        ...squadPayload,
+                        createdAt: new Date(),
+                        updatedAt: new Date()
                     });
+                    delete fantasyUiState.draftsByKey[getDraftKey(gwId, predictorName)];
+                    fantasyUiState.adminEditingSquadId = null;
                     rememberLocalSubmittedSquad(squadId);
                     showToast(`تم اعتماد وقفل تشكيلة ${predictorName} بنجاح!`);
                 }
                 renderFantasyTab();
                 renderLeaderboard();
             } catch (err) {
+                showFriendlyFirestoreWriteFailure(err, 'تعذر حفظ التشكيلة في السحابة، تحقق من الاتصال أو الصلاحيات');
                 handleFirestoreError(err, existingDoc ? OperationType.UPDATE : OperationType.CREATE, squadPath);
+            } finally {
+                isSavingFantasySquad = false;
             }
         }
 
@@ -7704,12 +8071,12 @@
             if (!headerEl || !bodyEl) return;
 
             headerEl.innerHTML = `
-                <h3 class="text-sm sm:text-base font-bold text-white">${escapeHtml(meta.webName)}</h3>
+                <h3 class="text-sm sm:text-base font-bold text-white ${isGoldHighlightedPlayer(meta) ? 'team-leeds-gold' : ''}">${escapeHtml(meta.webName)}</h3>
                 <p class="text-[11px] text-ios-subtle">${renderClubNameHtml(meta.clubShort)} · ${FANTASY_POS_AR[meta.elementType]} · ${formatTenthsMillions(meta.cost)}</p>
             `;
 
-            if (!pScore || !fplCatalog.liveByGw.has(gwNum)) {
-                bodyEl.innerHTML = `<div class="p-3 rounded-xl bg-ios-bg border border-ios-border text-ios-subtle text-center">لم تبدأ بيانات الجولة المباشرة بعد.</div>`;
+            if (!pScore || !fplCatalog.liveByGw.has(gwNum) || !pScore.teamStarted) {
+                bodyEl.innerHTML = `<div class="p-3 rounded-xl bg-ios-bg border border-ios-border text-ios-subtle text-center">لم تبدأ مباراة اللاعب بعد.</div>`;
                 openModal('modal-fantasy-player-info');
                 return;
             }
@@ -7936,7 +8303,7 @@
                     const count = Number(entry.value) || 0;
                     return `
                         <div class="flex items-center justify-between gap-2 py-1">
-                            <span class="font-semibold text-white truncate">${escapeHtml(p.webName)}</span>
+                            <span class="font-semibold text-white truncate ${isGoldHighlightedPlayer(p) ? 'team-leeds-gold' : ''}">${escapeHtml(p.webName)}</span>
                             <span class="px-1.5 py-0.5 rounded bg-ios-card border border-ios-border text-[10px] font-bold text-pl-mint tabular-nums shrink-0">${suffixFormatter(count)}</span>
                         </div>
                     `;
@@ -7946,7 +8313,7 @@
                     const count = Number(entry.value) || 0;
                     rows.push(`
                         <div class="flex items-center justify-between gap-2 py-1">
-                            <span class="font-semibold text-rose-300 truncate">${escapeHtml(p.webName)} (OG)</span>
+                            <span class="font-semibold text-rose-300 truncate ${isGoldHighlightedPlayer(p) ? 'team-leeds-gold' : ''}">${escapeHtml(p.webName)} (OG)</span>
                             <span class="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] font-bold text-rose-300 tabular-nums shrink-0">هدف عكسي${count > 1 ? ` ×${count}` : ''}</span>
                         </div>
                     `);
@@ -8034,7 +8401,7 @@
                                     <div class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-ios-card/80 border border-ios-border/70">
                                         <div class="flex items-center gap-2 min-w-0">
                                             <span class="px-2 py-0.5 rounded-lg text-[11px] font-black tabular-nums ${badgeCls}">+${b.bonusPts}</span>
-                                            <span class="font-bold text-white truncate">${escapeHtml(p.webName)}</span>
+                                            <span class="font-bold text-white truncate ${isGoldHighlightedPlayer(p) ? 'team-leeds-gold' : ''}">${escapeHtml(p.webName)}</span>
                                             <span class="text-[10px] text-ios-subtle truncate">(${renderClubNameHtml(b.teamName)})</span>
                                         </div>
                                         <span class="text-[10px] text-pl-cyan font-semibold tabular-nums shrink-0">${b.bps} BPS</span>
@@ -8082,7 +8449,7 @@
                                 <div class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-ios-card/80 border border-pl-mint/30">
                                     <div class="flex items-center gap-2 min-w-0">
                                         <span class="px-2 py-0.5 rounded-lg bg-pl-mint text-ios-bg text-[11px] font-black tabular-nums">+2</span>
-                                        <span class="font-bold text-white truncate">${escapeHtml(d.player.webName)}</span>
+                                        <span class="font-bold text-white truncate ${isGoldHighlightedPlayer(d.player) ? 'team-leeds-gold' : ''}">${escapeHtml(d.player.webName)}</span>
                                         <span class="px-1.5 py-0.5 rounded bg-ios-bg border border-ios-border text-[9px] text-gray-300 font-semibold">${d.player.posShort}</span>
                                         <span class="text-[10px] text-ios-subtle truncate">${renderClubNameHtml(d.teamName)}</span>
                                     </div>
@@ -8094,7 +8461,7 @@
                     ${defconClose.length > 0 ? `
                         <div class="pt-1 border-t border-ios-border/60 text-[10px] text-ios-subtle flex flex-wrap items-center gap-x-2 gap-y-1">
                             <span class="font-semibold text-gray-400">الأقرب:</span>
-                            ${defconClose.map(c => `<span>${escapeHtml(c.player.webName)} (${c.value}/${c.threshold})</span>`).join(' · ')}
+                            ${defconClose.map(c => `<span>${renderPlayerNameHtml(c.player)} (${c.value}/${c.threshold})</span>`).join(' · ')}
                         </div>
                     ` : ''}
                 </div>

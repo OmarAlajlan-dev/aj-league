@@ -190,14 +190,14 @@ http.createServer(async (req, res) => {
       const jsonText = await fetchUpstreamFplJson(
         'bootstrap',
         'https://fantasy.premierleague.com/api/bootstrap-static/',
-        5 * 60 * 1000,
+        2 * 60 * 1000,
         forceRefresh,
         { compact, compactBuilder: compactBootstrapJson }
       );
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': forceRefresh ? 'no-store' : 'public, max-age=120'
+        'Cache-Control': 'no-store'
       });
       res.end(jsonText);
     } catch (err) {
@@ -234,14 +234,14 @@ http.createServer(async (req, res) => {
       const jsonText = await fetchUpstreamFplJson(
         cacheKey,
         upstreamUrl,
-        45 * 1000,
+        25 * 1000,
         forceRefresh,
         { compact, compactBuilder: compactFixturesJson }
       );
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': forceRefresh ? 'no-store' : 'public, max-age=30'
+        'Cache-Control': 'no-store'
       });
       res.end(jsonText);
     } catch (err) {
@@ -266,14 +266,14 @@ http.createServer(async (req, res) => {
       const jsonText = await fetchUpstreamFplJson(
         cacheKey,
         upstreamUrl,
-        30 * 1000,
+        20 * 1000,
         forceRefresh,
         { compact, compactBuilder: compactLiveJson }
       );
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': forceRefresh ? 'no-store' : 'public, max-age=20'
+        'Cache-Control': 'no-store'
       });
       res.end(jsonText);
     } catch (err) {
