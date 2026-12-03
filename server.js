@@ -1,6 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const PORT = process.env.PORT || 3000;
 const ROOT_DIR = path.resolve(__dirname);
@@ -13,13 +14,18 @@ const mimeTypes = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon'
 };
 
-// In-memory TTL cache & in-flight request coalescing for fixed-allowlist FPL API endpoints
+const compressibleExts = new Set(['.html', '.js', '.css', '.json', '.svg', '']);
+
+// In-memory TTL cache, pre-gzipped buffers & in-flight request coalescing for FPL API + static files
 const fplCache = new Map();
 const inFlightFplFetches = new Map();
+const staticFileCache = new Map();
 
 function getIndexVersionTag() {
   try {
@@ -28,6 +34,31 @@ function getIndexVersionTag() {
   } catch {
     return '1';
   }
+}
+
+function acceptsGzip(req) {
+  const enc = String(req.headers['accept-encoding'] || '').toLowerCase();
+  return enc.includes('gzip');
+}
+
+function sendBufferResponse(req, res, statusCode, headers, rawBuf, gzipBuf = null) {
+  const finalHeaders = { ...headers };
+  if (acceptsGzip(req) && rawBuf.length >= 256) {
+    try {
+      const compressed = gzipBuf || zlib.gzipSync(rawBuf, { level: 6 });
+      finalHeaders['Content-Encoding'] = 'gzip';
+      finalHeaders['Vary'] = 'Accept-Encoding';
+      finalHeaders['Content-Length'] = compressed.length;
+      res.writeHead(statusCode, finalHeaders);
+      res.end(compressed);
+      return;
+    } catch {
+      // Fall back to uncompressed buffer
+    }
+  }
+  finalHeaders['Content-Length'] = rawBuf.length;
+  res.writeHead(statusCode, finalHeaders);
+  res.end(rawBuf);
 }
 
 function compactBootstrapJson(boot) {
@@ -125,19 +156,48 @@ function compactLiveJson(liveData) {
   return JSON.stringify({ elements: active });
 }
 
-async function fetchUpstreamFplJson(cacheKey, upstreamUrl, ttlMs, forceRefresh = false, { compact = false, compactBuilder = null } = {}) {
+function buildFplCacheEntry(payloadStr, compactBuilder = null) {
+  const parsed = JSON.parse(payloadStr);
+  const rawBuf = Buffer.from(payloadStr, 'utf8');
+  const gzipBuf = zlib.gzipSync(rawBuf, { level: 6 });
+  let compactBuf = null;
+  let compactGzipBuf = null;
+  if (compactBuilder) {
+    const compactStr = compactBuilder(parsed);
+    compactBuf = Buffer.from(compactStr, 'utf8');
+    compactGzipBuf = zlib.gzipSync(compactBuf, { level: 6 });
+  }
+  return {
+    parsed,
+    rawBuf,
+    gzipBuf,
+    compactBuf,
+    compactGzipBuf,
+    fetchedAt: Date.now()
+  };
+}
+
+function pickFplBuffers(entry, compact, compactBuilder) {
+  if (compact && compactBuilder) {
+    if (!entry.compactBuf) {
+      const compactStr = compactBuilder(entry.parsed || JSON.parse(entry.rawBuf.toString('utf8')));
+      entry.compactBuf = Buffer.from(compactStr, 'utf8');
+      entry.compactGzipBuf = zlib.gzipSync(entry.compactBuf, { level: 6 });
+    }
+    return { rawBuf: entry.compactBuf, gzipBuf: entry.compactGzipBuf };
+  }
+  return { rawBuf: entry.rawBuf, gzipBuf: entry.gzipBuf };
+}
+
+async function fetchUpstreamFplEntry(cacheKey, upstreamUrl, ttlMs, forceRefresh = false, { compactBuilder = null } = {}) {
   const now = Date.now();
   const cached = fplCache.get(cacheKey);
-  const minForceFloorMs = cacheKey === 'bootstrap' ? 30 * 1000 : 8 * 1000;
+  const minForceFloorMs = cacheKey === 'bootstrap' ? 30 * 1000 : (cacheKey === 'fixtures_all' ? 20 * 1000 : 8 * 1000);
   const withinNormalTtl = !forceRefresh && cached && (now - cached.fetchedAt < ttlMs);
   const withinForceFloor = forceRefresh && cached && (now - cached.fetchedAt < minForceFloorMs);
 
   if (withinNormalTtl || withinForceFloor) {
-    if (compact && compactBuilder) {
-      if (!cached.compactPayload) cached.compactPayload = compactBuilder(JSON.parse(cached.payload));
-      return cached.compactPayload;
-    }
-    return cached.payload;
+    return cached;
   }
 
   let pending = inFlightFplFetches.get(cacheKey);
@@ -157,10 +217,9 @@ async function fetchUpstreamFplJson(cacheKey, upstreamUrl, ttlMs, forceRefresh =
         }
 
         const payload = await upstreamRes.text();
-        const parsed = JSON.parse(payload);
-        const compactPayload = compactBuilder ? compactBuilder(parsed) : null;
-        fplCache.set(cacheKey, { payload, compactPayload, fetchedAt: Date.now() });
-        return fplCache.get(cacheKey);
+        const entry = buildFplCacheEntry(payload, compactBuilder);
+        fplCache.set(cacheKey, entry);
+        return entry;
       } catch (err) {
         if (cached) {
           return cached;
@@ -173,12 +232,122 @@ async function fetchUpstreamFplJson(cacheKey, upstreamUrl, ttlMs, forceRefresh =
     inFlightFplFetches.set(cacheKey, pending);
   }
 
-  const entry = await pending;
-  if (compact && compactBuilder) {
-    if (!entry.compactPayload) entry.compactPayload = compactBuilder(JSON.parse(entry.payload));
-    return entry.compactPayload;
+  return pending;
+}
+
+async function fetchUpstreamFplBuffers(cacheKey, upstreamUrl, ttlMs, forceRefresh = false, { compact = false, compactBuilder = null } = {}) {
+  const entry = await fetchUpstreamFplEntry(cacheKey, upstreamUrl, ttlMs, forceRefresh, { compactBuilder });
+  return pickFplBuffers(entry, compact, compactBuilder);
+}
+
+// Background cache pre-warmer & active matchday updater so client openings & refreshes hit RAM in <2ms
+let warmerTimer = null;
+let lastWarmLiveCheckAt = 0;
+
+async function warmFplCache({ refreshLiveOnly = false } = {}) {
+  try {
+    const [bootEntry, fixEntry] = await Promise.all([
+      fetchUpstreamFplEntry(
+        'bootstrap',
+        'https://fantasy.premierleague.com/api/bootstrap-static/',
+        2 * 60 * 1000,
+        false,
+        { compactBuilder: compactBootstrapJson }
+      ),
+      fetchUpstreamFplEntry(
+        'fixtures_all',
+        'https://fantasy.premierleague.com/api/fixtures/',
+        refreshLiveOnly ? 60 * 1000 : 25 * 1000,
+        false,
+        { compactBuilder: compactFixturesJson }
+      )
+    ]);
+
+    const events = bootEntry?.parsed?.events || [];
+    const curEv = events.find(e => e.is_current && !e.finished)
+      || events.find(e => e.is_current)
+      || events.find(e => e.is_next);
+    if (!curEv || !curEv.id) return;
+
+    const gwNum = Number(curEv.id);
+    const allFix = Array.isArray(fixEntry?.parsed) ? fixEntry.parsed : [];
+    const evFix = allFix.filter(f => Number(f.event) === gwNum);
+    const nowMs = Date.now();
+    const hasLiveOrWindow = evFix.some(f => {
+      if (f.started && !f.finished) return true;
+      const ko = f.kickoff_time ? Date.parse(f.kickoff_time) : NaN;
+      return !Number.isNaN(ko) && nowMs >= ko - (5 * 60 * 1000) && nowMs <= ko + (4 * 3600 * 1000) && !f.finished;
+    });
+
+    if (!refreshLiveOnly || hasLiveOrWindow) {
+      await Promise.all([
+        fetchUpstreamFplEntry(
+          `fixtures_ev_${gwNum}`,
+          `https://fantasy.premierleague.com/api/fixtures/?event=${gwNum}`,
+          18 * 1000,
+          hasLiveOrWindow,
+          { compactBuilder: compactFixturesJson }
+        ),
+        fetchUpstreamFplEntry(
+          `event_live_${gwNum}`,
+          `https://fantasy.premierleague.com/api/event/${gwNum}/live/`,
+          18 * 1000,
+          hasLiveOrWindow,
+          { compactBuilder: compactLiveJson }
+        )
+      ]);
+    }
+  } catch {
+    // Silent background warm retry next tick
   }
-  return entry.payload;
+}
+
+function startBackgroundFplWarmer() {
+  setTimeout(() => {
+    warmFplCache({ refreshLiveOnly: false });
+  }, 80);
+
+  if (warmerTimer) clearInterval(warmerTimer);
+  warmerTimer = setInterval(() => {
+    const now = Date.now();
+    if (now - lastWarmLiveCheckAt < 18000) return;
+    lastWarmLiveCheckAt = now;
+    warmFplCache({ refreshLiveOnly: true });
+  }, 20 * 1000);
+}
+
+function readCachedStaticFile(targetPath, ext, callback) {
+  fs.stat(targetPath, (statErr, stats) => {
+    if (statErr || !stats.isFile()) {
+      callback(statErr || new Error('Not a file'));
+      return;
+    }
+    const mtimeKey = `${Math.floor(stats.mtimeMs)}-${stats.size}`;
+    const existing = staticFileCache.get(targetPath);
+    if (existing && existing.mtimeKey === mtimeKey) {
+      callback(null, existing);
+      return;
+    }
+    fs.readFile(targetPath, (readErr, rawBuf) => {
+      if (readErr) {
+        callback(readErr);
+        return;
+      }
+      let gzipBuf = null;
+      if (compressibleExts.has(ext) && rawBuf.length >= 256) {
+        try {
+          gzipBuf = zlib.gzipSync(rawBuf, { level: 6 });
+        } catch {
+          gzipBuf = null;
+        }
+      }
+      const entry = { mtimeKey, rawBuf, gzipBuf };
+      if (rawBuf.length <= 2 * 1024 * 1024) {
+        staticFileCache.set(targetPath, entry);
+      }
+      callback(null, entry);
+    });
+  });
 }
 
 function resolveSafePath(baseDir, relPath) {
@@ -206,20 +375,20 @@ http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && cleanPath === '/api/health') {
-    res.writeHead(200, {
+    const buf = Buffer.from(JSON.stringify({ ok: true, version: getIndexVersionTag(), timestamp: new Date().toISOString() }), 'utf8');
+    sendBufferResponse(req, res, 200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store'
-    });
-    res.end(JSON.stringify({ ok: true, version: getIndexVersionTag(), timestamp: new Date().toISOString() }));
+    }, buf);
     return;
   }
 
   if (req.method === 'GET' && cleanPath === '/api/version') {
-    res.writeHead(200, {
+    const buf = Buffer.from(JSON.stringify({ version: getIndexVersionTag() }), 'utf8');
+    sendBufferResponse(req, res, 200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store'
-    });
-    res.end(JSON.stringify({ version: getIndexVersionTag() }));
+    }, buf);
     return;
   }
 
@@ -227,19 +396,18 @@ http.createServer(async (req, res) => {
     const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
     const compact = reqUrl.searchParams.get('compact') === '1';
     try {
-      const jsonText = await fetchUpstreamFplJson(
+      const { rawBuf, gzipBuf } = await fetchUpstreamFplBuffers(
         'bootstrap',
         'https://fantasy.premierleague.com/api/bootstrap-static/',
         2 * 60 * 1000,
         forceRefresh,
         { compact, compactBuilder: compactBootstrapJson }
       );
-      res.writeHead(200, {
+      sendBufferResponse(req, res, 200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'no-store'
-      });
-      res.end(jsonText);
+      }, rawBuf, gzipBuf);
     } catch {
       res.writeHead(502, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -271,19 +439,18 @@ http.createServer(async (req, res) => {
     }
 
     try {
-      const jsonText = await fetchUpstreamFplJson(
+      const { rawBuf, gzipBuf } = await fetchUpstreamFplBuffers(
         cacheKey,
         upstreamUrl,
-        25 * 1000,
+        eventParam ? 18 * 1000 : 25 * 1000,
         forceRefresh,
         { compact, compactBuilder: compactFixturesJson }
       );
-      res.writeHead(200, {
+      sendBufferResponse(req, res, 200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'no-store'
-      });
-      res.end(jsonText);
+      }, rawBuf, gzipBuf);
     } catch {
       res.writeHead(502, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -303,19 +470,18 @@ http.createServer(async (req, res) => {
     const cacheKey = `event_live_${gwNum}`;
 
     try {
-      const jsonText = await fetchUpstreamFplJson(
+      const { rawBuf, gzipBuf } = await fetchUpstreamFplBuffers(
         cacheKey,
         upstreamUrl,
-        20 * 1000,
+        18 * 1000,
         forceRefresh,
         { compact, compactBuilder: compactLiveJson }
       );
-      res.writeHead(200, {
+      sendBufferResponse(req, res, 200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'no-store'
-      });
-      res.end(jsonText);
+      }, rawBuf, gzipBuf);
     } catch {
       res.writeHead(502, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -385,46 +551,47 @@ http.createServer(async (req, res) => {
   const publicPath = resolveSafePath(PUBLIC_DIR, targetRel);
   const ext = path.extname(targetRel).toLowerCase();
 
-  const serveFile = (targetPath, onMissing) => {
+  const serveFile = (targetPath, fileExt, onMissing) => {
     if (!targetPath) {
       onMissing();
       return;
     }
-    fs.readFile(targetPath, (err, content) => {
-      if (err) {
+    readCachedStaticFile(targetPath, fileExt, (err, entry) => {
+      if (err || !entry) {
         onMissing();
-      } else {
-        const headers = { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' };
-        if (ext === '.html' || ext === '.json' || ext === '') {
-          headers['Cache-Control'] = 'no-store, no-cache, must-revalidate';
-        }
-        res.writeHead(200, headers);
-        res.end(content);
+        return;
       }
+      const headers = { 'Content-Type': mimeTypes[fileExt] || 'application/octet-stream' };
+      if (fileExt === '.html' || fileExt === '.json' || fileExt === '') {
+        headers['Cache-Control'] = 'no-store, no-cache, must-revalidate';
+      } else if (['.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico'].includes(fileExt)) {
+        headers['Cache-Control'] = 'public, max-age=86400';
+      }
+      sendBufferResponse(req, res, 200, headers, entry.rawBuf, entry.gzipBuf);
     });
   };
 
-  serveFile(primaryPath, () => {
-    serveFile(publicPath, () => {
+  serveFile(primaryPath, ext, () => {
+    serveFile(publicPath, ext, () => {
       if (ext && ext !== '.html') {
         res.writeHead(404);
         res.end('Not Found');
         return;
       }
-      fs.readFile(path.join(ROOT_DIR, 'index.html'), (err2, indexContent) => {
-        if (err2) {
+      readCachedStaticFile(path.join(ROOT_DIR, 'index.html'), '.html', (err2, entry2) => {
+        if (err2 || !entry2) {
           res.writeHead(500);
           res.end('Server Error');
         } else {
-          res.writeHead(200, {
+          sendBufferResponse(req, res, 200, {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store, no-cache, must-revalidate'
-          });
-          res.end(indexContent);
+          }, entry2.rawBuf, entry2.gzipBuf);
         }
       });
     });
   });
 }).listen(PORT, '0.0.0.0', () => {
   console.log(`Server running on http://0.0.0.0:${PORT}`);
+  startBackgroundFplWarmer();
 });

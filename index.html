@@ -15,9 +15,12 @@
     <link rel="icon" type="image/jpeg" href="/assets/aistudio/Aj-League-Logo_3a033d79.jpg">
     <link rel="apple-touch-icon" href="/assets/aistudio/Aj-League-Logo_3a033d79.jpg">
 
-    <!-- Google Font: Readex Pro (Arabic Modern Typography) -->
+    <!-- Google Font: Readex Pro (Arabic Modern Typography) & CDN Preconnects -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://a.espncdn.com" crossorigin>
+    <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+    <link rel="dns-prefetch" href="https://firestore.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Readex+Pro:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
     <!-- Font Awesome Icons -->
@@ -1658,10 +1661,13 @@
         let leaderboardScope = 'gw'; // 'gw' | 'all'
         let editingContext = { matchId: null, predictorName: null };
         const liveMatchMeta = new Map(); // fixtureId -> { started, finished, minutes }
+        const cachedLiveFixturesByGw = new Map(); // gwNum -> raw FPL fixture[]
         let cachedPlTeamsMap = null;
         let cachedPlSeasonData = null; // { bootstrap, fixtures }
         let hasAutoSyncedFullSeason = false;
         let isFullSeasonSyncing = false;
+        const LIVE_AUTO_POLL_MS = 20000;
+        const QUICK_PL_CACHE_KEY = 'aj_league_pl_quick_cache_v1';
         const matchesUiState = {
             statusFilter: 'all', // 'all' | 'upcoming' | 'live' | 'finished' | 'unpredicted'
             compactMode: false,
@@ -1850,12 +1856,57 @@
             return Boolean(cloudLeague);
         }
 
+        let cloudRebuildTimer = null;
+
+        function scheduleCloudRebuild() {
+            if (cloudRebuildTimer) return;
+            const delay = areAllInitialSnapshotsLoaded() ? 0 : 24;
+            cloudRebuildTimer = setTimeout(() => {
+                cloudRebuildTimer = null;
+                rebuildStateFromCloud();
+            }, delay);
+        }
+
+        function applyCachedLiveFixturesOverlayToState() {
+            if (cachedLiveFixturesByGw.size === 0 || !cachedPlTeamsMap) return;
+            cachedLiveFixturesByGw.forEach((rawFixtures, gwNum) => {
+                const gwId = `gw${gwNum}`;
+                const list = state.fixturesByGw?.[gwId];
+                if (!Array.isArray(list) || list.length === 0 || !Array.isArray(rawFixtures)) return;
+                const byPair = new Map();
+                rawFixtures.forEach(f => {
+                    const home = cachedPlTeamsMap[f.team_h];
+                    const away = cachedPlTeamsMap[f.team_a];
+                    if (home && away) {
+                        byPair.set(`${home.matchKey}__${away.matchKey}`, f);
+                    }
+                });
+                list.forEach((m) => {
+                    const pairKey = `${normalizeClubMatchKey(m.teamA)}__${normalizeClubMatchKey(m.teamB)}`;
+                    const apiMatch = byPair.get(pairKey);
+                    if (!apiMatch) return;
+                    const isStarted = Boolean(apiMatch.started);
+                    const isFinished = Boolean(apiMatch.finished || apiMatch.finished_provisional);
+                    liveMatchMeta.set(m.id, {
+                        started: isStarted,
+                        finished: isFinished,
+                        minutes: Number(apiMatch.minutes) || 0
+                    });
+                    if ((isStarted || isFinished) && apiMatch.team_h_score !== null && apiMatch.team_a_score !== null) {
+                        m.actualA = Math.max(0, Math.min(20, Number(apiMatch.team_h_score)));
+                        m.actualB = Math.max(0, Math.min(20, Number(apiMatch.team_a_score)));
+                    }
+                });
+            });
+        }
+
         function rebuildStateFromCloud() {
             if (!cloudLeague) {
                 // Cloud league not seeded yet; keep INITIAL_STATE in memory for preview
-                if (cachedPlSeasonData) {
+                if (cachedPlSeasonData?.bootstrap && Array.isArray(cachedPlSeasonData?.fixtures) && cachedPlSeasonData.fixtures.length > 0) {
                     mergePlSeasonDataIntoState(cachedPlSeasonData);
                 } else {
+                    applyCachedLiveFixturesOverlayToState();
                     ensureChronologicalSorting();
                     renderAll();
                 }
@@ -1932,9 +1983,10 @@
                 fixturesByGw
             };
 
-            if (cachedPlSeasonData) {
+            if (cachedPlSeasonData?.bootstrap && Array.isArray(cachedPlSeasonData?.fixtures) && cachedPlSeasonData.fixtures.length > 0) {
                 mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: true });
             }
+            applyCachedLiveFixturesOverlayToState();
 
             const gwIds = new Set(state.gameweeks.map(g => g.id));
             const upcomingGwId = getCurrentUpcomingGwId(Date.now(), state.gameweeks, state.fixturesByGw);
@@ -2122,7 +2174,7 @@
                             seedCloudFromInitialState().catch(console.error);
                         }
                     }
-                    rebuildStateFromCloud();
+                    scheduleCloudRebuild();
                 },
                 (error) => {
                     handleFirestoreError(error, OperationType.GET, leaguePath);
@@ -2136,7 +2188,7 @@
                     initialSnapshotsLoaded.gameweeks = true;
                     cloudGameweeks.clear();
                     snap.forEach((d) => cloudGameweeks.set(d.id, d.data()));
-                    rebuildStateFromCloud();
+                    scheduleCloudRebuild();
                 },
                 (error) => {
                     handleFirestoreError(error, OperationType.LIST, gwPath);
@@ -2150,7 +2202,7 @@
                     initialSnapshotsLoaded.fixtures = true;
                     cloudFixtures.clear();
                     snap.forEach((d) => cloudFixtures.set(d.id, d.data()));
-                    rebuildStateFromCloud();
+                    scheduleCloudRebuild();
                 },
                 (error) => {
                     handleFirestoreError(error, OperationType.LIST, fixturesPath);
@@ -2164,7 +2216,7 @@
                     initialSnapshotsLoaded.predictions = true;
                     cloudPredictions.clear();
                     snap.forEach((d) => cloudPredictions.set(d.id, d.data()));
-                    rebuildStateFromCloud();
+                    scheduleCloudRebuild();
                 },
                 (error) => {
                     handleFirestoreError(error, OperationType.LIST, predsPath);
@@ -2260,18 +2312,125 @@
             }
         }
 
-        function refreshLiveDataOnOpen() {
+        function saveQuickPlCacheToLocalStorage() {
+            try {
+                if (typeof localStorage === 'undefined' || !cachedPlSeasonData?.bootstrap) return;
+                const boot = cachedPlSeasonData.bootstrap;
+                const activeNum = getGwNumberFromId(getCurrentUpcomingGwId()) || 13;
+                const activeFix = (fplCatalog.fixturesByEvent.get(activeNum) || cachedLiveFixturesByGw.get(activeNum) || []).slice(0, 12);
+                const liveObj = {};
+                const activeLiveMap = fplCatalog.liveByGw.get(activeNum);
+                if (activeLiveMap && activeLiveMap.size > 0) {
+                    const arr = [];
+                    activeLiveMap.forEach((val, pid) => {
+                        arr.push({ id: pid, stats: val.stats || {} });
+                    });
+                    liveObj[String(activeNum)] = arr;
+                }
+                const compactFix = Array.isArray(cachedPlSeasonData.fixtures)
+                    ? cachedPlSeasonData.fixtures.slice(0, 380).map(f => ({
+                        id: f.id,
+                        event: f.event,
+                        kickoff_time: f.kickoff_time,
+                        team_h: f.team_h,
+                        team_a: f.team_a,
+                        team_h_score: f.team_h_score,
+                        team_a_score: f.team_a_score,
+                        started: f.started,
+                        finished: f.finished,
+                        finished_provisional: f.finished_provisional,
+                        minutes: f.minutes,
+                        team_h_difficulty: f.team_h_difficulty,
+                        team_a_difficulty: f.team_a_difficulty
+                    }))
+                    : [];
+                const payload = {
+                    savedAt: Date.now(),
+                    bootstrap: {
+                        teams: boot.teams || [],
+                        events: boot.events || [],
+                        elements: boot.elements || []
+                    },
+                    fixtures: compactFix,
+                    activeNum,
+                    activeFix,
+                    liveByGw: liveObj
+                };
+                localStorage.setItem(QUICK_PL_CACHE_KEY, JSON.stringify(payload));
+            } catch {
+                // Ignore localStorage quota failures gracefully
+            }
+        }
+
+        function hydrateQuickPlCacheFromLocalStorage() {
+            try {
+                if (typeof localStorage === 'undefined') return false;
+                const raw = localStorage.getItem(QUICK_PL_CACHE_KEY);
+                if (!raw) return false;
+                const parsed = JSON.parse(raw);
+                if (!parsed?.bootstrap || !Array.isArray(parsed.bootstrap.teams) || !Array.isArray(parsed.bootstrap.events)) {
+                    return false;
+                }
+                const fixturesArr = Array.isArray(parsed.fixtures) ? parsed.fixtures : [];
+                cachedPlSeasonData = {
+                    bootstrap: parsed.bootstrap,
+                    fixtures: fixturesArr
+                };
+                if (parsed.activeNum && Array.isArray(parsed.activeFix) && parsed.activeFix.length > 0) {
+                    cachedLiveFixturesByGw.set(Number(parsed.activeNum), parsed.activeFix);
+                    upsertGwFixturesIntoCachedSeason(Number(parsed.activeNum), parsed.activeFix);
+                }
+                buildPlCatalogFromBootstrap(cachedPlSeasonData.bootstrap, cachedPlSeasonData.fixtures);
+                if (parsed.liveByGw && typeof parsed.liveByGw === 'object') {
+                    Object.entries(parsed.liveByGw).forEach(([gwKey, elements]) => {
+                        const gwN = Number(gwKey);
+                        if (gwN >= 1 && gwN <= 38 && Array.isArray(elements)) {
+                            const map = new Map();
+                            elements.forEach(el => map.set(Number(el.id), { stats: el.stats || {}, explain: [] }));
+                            fplCatalog.liveByGw.set(gwN, map);
+                        }
+                    });
+                }
+                if (!fplStatsState.isManualEdit) {
+                    applyFplBootstrapToStats(cachedPlSeasonData.bootstrap, cachedPlSeasonData.fixtures, {
+                        source: 'cache',
+                        syncedAtMs: parsed.savedAt || Date.now()
+                    });
+                }
+                if (cachedPlSeasonData.fixtures.length > 0) {
+                    mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: true });
+                }
+                return true;
+            } catch {
+                return false;
+            }
+        }
+
+        async function refreshLiveDataOnOpen({ forceQuick = false } = {}) {
             const nowMs = Date.now();
             checkAppVersionAndAutoReload();
-            if (nowMs - lastFullScheduleHydrateAt > 20000) {
-                hydratePlScheduleInMemory({ forceRefresh: true });
+            if (forceQuick || nowMs - lastFullScheduleHydrateAt > 90000) {
+                hydratePlScheduleInMemory({ forceRefresh: false });
             }
-            maybeAutoSyncActiveGameweekScores(nowMs);
-            maybeAutoSyncActiveFantasyPoints(nowMs);
+            const gwId = state?.activeGwId;
+            const gwNum = getGwNumberFromId(gwId);
+            if (gwId && gwNum && (forceQuick || nowMs - (matchesUiState.lastSyncByGw[gwId] || 0) > 10000)) {
+                syncLiveScoresFromPlApi({ manual: false, gwId, bypassThrottle: true });
+            } else {
+                maybeAutoSyncActiveGameweekScores(nowMs);
+            }
+            if (gwId && gwNum && (forceQuick || nowMs - (fantasyUiState.lastLiveSyncByGw[gwNum] || 0) > 10000)) {
+                if (hasLiveFantasyWindowForGw(gwId, gwNum, nowMs) || currentTab === 'fantasy' || currentTab === 'leaderboard') {
+                    syncActiveFantasyLivePoints({ manual: false, targetGwId: gwId });
+                }
+            } else {
+                maybeAutoSyncActiveFantasyPoints(nowMs);
+            }
         }
 
         document.addEventListener('DOMContentLoaded', () => {
             updateAuthButtonUI();
+            hydrateQuickPlCacheFromLocalStorage();
             ensureChronologicalSorting();
             state.activeGwId = getCurrentUpcomingGwId();
             populateNewGwSelect();
@@ -2279,7 +2438,16 @@
             startLiveClockAndCountdown();
             initFirebase();
             checkAppVersionAndAutoReload();
-            hydratePlScheduleInMemory({ forceRefresh: true });
+            // Instant non-blocking boot: warm RAM cache + fast single-GW live scores & live points in parallel!
+            hydratePlScheduleInMemory({ forceRefresh: false });
+            const initialGwNum = getGwNumberFromId(state.activeGwId);
+            if (initialGwNum) {
+                syncLiveScoresFromPlApi({ manual: false, gwId: state.activeGwId, bypassThrottle: true });
+                ensureFantasyLiveForGw(initialGwNum, { forceRefresh: true }).then(() => {
+                    renderLeaderboard();
+                    renderFantasyTab();
+                });
+            }
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState === 'visible') {
                     refreshLiveDataOnOpen();
@@ -2290,7 +2458,7 @@
             });
             window.addEventListener('pageshow', (event) => {
                 if (event.persisted) {
-                    window.location.reload();
+                    refreshLiveDataOnOpen({ forceQuick: true });
                 }
             });
         });
@@ -2439,7 +2607,7 @@
             if (evMeta) {
                 if (evMeta.finished === true) return true;
                 if (evMeta.is_current === true && !evMeta.finished) {
-                    // Never mark the current active FPL Gameweek ended while ANY match in it is unfinished
+                    // Stay strictly on the current FPL Gameweek until official finished flag or ALL matches officially finish
                     if (fplEvFixtures.length > 0 && fplEvFixtures.every(f => Boolean(f.finished))) {
                         return true;
                     }
@@ -2454,7 +2622,7 @@
                     const hasOngoingOrUpcoming = fplEvFixtures.some(f => {
                         if (f.started && !f.finished) return true;
                         const ko = f.kickoff_time ? Date.parse(f.kickoff_time) : NaN;
-                        return !Number.isNaN(ko) && nowMs < ko + (3 * 60 * 60 * 1000);
+                        return !Number.isNaN(ko) && nowMs < ko + (4 * 60 * 60 * 1000);
                     });
                     if (hasOngoingOrUpcoming) return false;
                 }
@@ -2479,7 +2647,7 @@
 
             const endMs = getGameweekEndMs(gwId, fixturesMap);
             if (endMs === null) return false;
-            return nowMs >= endMs;
+            return nowMs >= (endMs + 60 * 60 * 1000);
         }
 
         function getCurrentAndNextGwIds(nowMs = Date.now(), gameweeksList = state.gameweeks, fixturesMap = state.fixturesByGw) {
@@ -2530,20 +2698,20 @@
             if (!state || !state.gameweeks || state.gameweeks.length === 0) return;
 
             const sortedGws = [...state.gameweeks].sort((a, b) => a.number - b.number);
-            // Strictly stay on the current GW until it completely finishes
-            if (state.activeGwId && !userManuallySelectedGw && !isGameweekEnded(state.activeGwId, nowMs, state.fixturesByGw)) {
-                return;
-            }
-
             const { currentGwId } = getCurrentAndNextGwIds(nowMs, sortedGws, state.fixturesByGw);
 
+            // Strictly lock onto the current unfinished GW unless user explicitly selected a different GW
             if (!userManuallySelectedGw && state.activeGwId !== currentGwId && !isGameweekEnded(currentGwId, nowMs, state.fixturesByGw)) {
+                const prevEnded = Boolean(state.activeGwId && isGameweekEnded(state.activeGwId, nowMs, state.fixturesByGw));
                 state.activeGwId = currentGwId;
                 localSelectedGwId = null;
+                lastCenteredGwId = null;
                 renderAll();
-                const gwObj = sortedGws.find(g => g.id === currentGwId);
-                if (gwObj) {
-                    showToast(`انتهت الجولة — بدأت توقعات ${toEnglishDigits(gwObj.name)} الآن!`);
+                if (prevEnded) {
+                    const gwObj = sortedGws.find(g => g.id === currentGwId);
+                    if (gwObj) {
+                        showToast(`انتهت الجولة — بدأت توقعات ${toEnglishDigits(gwObj.name)} الآن!`);
+                    }
                 }
                 if (isVerifiedAdmin() && !firestoreQuotaExhausted && db && cloudLeague && cloudLeague.activeGwId !== currentGwId) {
                     updateDoc(doc(db, 'leagues', LEAGUE_ID), {
@@ -2553,6 +2721,11 @@
                         if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted(`leagues/${LEAGUE_ID}`);
                     });
                 }
+                return;
+            }
+
+            // Stay on the current GW until it completely finishes
+            if (state.activeGwId && !userManuallySelectedGw && !isGameweekEnded(state.activeGwId, nowMs, state.fixturesByGw)) {
                 return;
             }
 
@@ -2605,7 +2778,7 @@
             if (!state) return;
             const nowMs = now.getTime();
             if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
-                if (!isHydratingSchedule && lastFullScheduleHydrateAt > 0 && nowMs - lastFullScheduleHydrateAt >= 300000) {
+                if (!isHydratingSchedule && lastFullScheduleHydrateAt > 0 && nowMs - lastFullScheduleHydrateAt >= 120000) {
                     hydratePlScheduleInMemory({ forceRefresh: false });
                 }
             }
@@ -2763,17 +2936,24 @@
             const allowedTabs = ['matches', 'leaderboard', 'fantasy', 'stats'];
             currentTab = allowedTabs.includes(tabName) ? tabName : 'matches';
             updateTabVisibility();
+            const nowMs = Date.now();
+            const gwNum = getGwNumberFromId(state.activeGwId);
             if (currentTab === 'matches') {
-                maybeAutoSyncActiveGameweekScores(Date.now());
+                if (nowMs - (matchesUiState.lastSyncByGw[state.activeGwId] || 0) > 12000) {
+                    maybeAutoSyncActiveGameweekScores(nowMs);
+                }
             }
             if (currentTab === 'leaderboard') {
-                ensureFantasyLiveForSubmittedGws().then(() => renderLeaderboard());
+                const staleLive = gwNum && (nowMs - (fantasyUiState.lastLiveSyncByGw[gwNum] || 0) > 12000);
+                if (staleLive || !fplCatalog.liveByGw.has(gwNum)) {
+                    ensureFantasyLiveForSubmittedGws({ forceRefresh: Boolean(staleLive) }).then(() => renderLeaderboard());
+                }
+                maybeAutoSyncActiveGameweekScores(nowMs);
                 renderLeaderboard();
             }
             if (currentTab === 'fantasy') {
-                const gwNum = getGwNumberFromId(state.activeGwId);
                 const liveMeta = gwNum ? fplCacheMeta.get(getFplCacheDocId('live', gwNum)) : null;
-                const staleOrNotLive = !liveMeta || liveMeta.source !== 'live' || (Date.now() - (liveMeta.syncedAtMs || 0) > 25000);
+                const staleOrNotLive = !liveMeta || liveMeta.source !== 'live' || (nowMs - (liveMeta.syncedAtMs || 0) > 15000);
                 ensureFantasyCatalogAndLive(gwNum, { forceRefresh: staleOrNotLive, refreshCatalog: !fplCatalog.isLoaded });
                 renderFantasyTab();
             }
@@ -2814,48 +2994,68 @@
             }
         }
 
+        function centerActiveGwPillInBar(container, activePill) {
+            if (!container || !activePill) return;
+            requestAnimationFrame(() => {
+                if (typeof activePill.getBoundingClientRect === 'function' && typeof container.getBoundingClientRect === 'function') {
+                    const cRect = container.getBoundingClientRect();
+                    const pRect = activePill.getBoundingClientRect();
+                    if (cRect.width > 0 && pRect.width > 0) {
+                        const delta = (pRect.left + (pRect.width / 2)) - (cRect.left + (cRect.width / 2));
+                        container.scrollLeft += delta;
+                    }
+                }
+            });
+        }
+
         // 1. Render Gameweek Selector Pills
         function renderGameweekPills() {
             const container = document.getElementById('gw-pills-container');
             if (!container) return;
             const { currentGwId, nextGwId } = getCurrentAndNextGwIds();
-            container.innerHTML = state.gameweeks.map(gw => {
-                const isActive = gw.id === state.activeGwId;
-                const isCurrent = gw.id === currentGwId && !isGameweekEnded(gw.id);
-                const isNext = Boolean(nextGwId && gw.id === nextGwId && gw.id !== currentGwId);
-                const gwName = GW_ARABIC_NAMES[gw.number] || toEnglishDigits(gw.name);
-                let label = gwName;
-                if (isCurrent) {
-                    label = `${gwName} • الحالية`;
-                } else if (isNext) {
-                    label = `${gwName} • القادمة`;
+            const renderKey = `${state.activeGwId}|${currentGwId}|${nextGwId || ''}|${state.gameweeks.map(g => `${g.id}:${isGameweekEnded(g.id) ? 1 : 0}`).join(',')}`;
+
+            if (container.dataset.renderKey !== renderKey) {
+                const prevScrollLeft = container.scrollLeft;
+                const hadPrevContent = container.children.length > 0;
+                container.dataset.renderKey = renderKey;
+
+                container.innerHTML = state.gameweeks.map(gw => {
+                    const isActive = gw.id === state.activeGwId;
+                    const isCurrent = gw.id === currentGwId && !isGameweekEnded(gw.id);
+                    const isNext = Boolean(nextGwId && gw.id === nextGwId && gw.id !== currentGwId);
+                    const gwName = GW_ARABIC_NAMES[gw.number] || toEnglishDigits(gw.name);
+                    let label = gwName;
+                    if (isCurrent) {
+                        label = `${gwName} • الحالية`;
+                    } else if (isNext) {
+                        label = `${gwName} • القادمة`;
+                    }
+                    return `
+                        <button id="gw-pill-${gw.id}" onclick="selectGameweek('${gw.id}')" class="min-h-[44px] shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
+                            isActive
+                                ? 'pl-accent-gradient text-white shadow-md shadow-pl-magenta/25 border border-pl-magenta'
+                                : (isCurrent
+                                    ? 'bg-ios-card text-pl-mint border border-pl-mint/45 hover:border-pl-mint'
+                                    : (isNext
+                                        ? 'bg-ios-card text-pl-cyan border border-pl-cyan/40 hover:border-pl-cyan'
+                                        : 'bg-ios-card text-gray-300 border border-ios-border hover:border-gray-600'))
+                        }">
+                            ${label}
+                        </button>
+                    `;
+                }).join('');
+
+                if (hadPrevContent && lastCenteredGwId === state.activeGwId) {
+                    container.scrollLeft = prevScrollLeft;
                 }
-                return `
-                    <button id="gw-pill-${gw.id}" onclick="selectGameweek('${gw.id}')" class="min-h-[44px] shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition active:scale-95 ${
-                        isActive
-                            ? 'pl-accent-gradient text-white shadow-md shadow-pl-magenta/25 border border-pl-magenta'
-                            : (isCurrent
-                                ? 'bg-ios-card text-pl-mint border border-pl-mint/45 hover:border-pl-mint'
-                                : (isNext
-                                    ? 'bg-ios-card text-pl-cyan border border-pl-cyan/40 hover:border-pl-cyan'
-                                    : 'bg-ios-card text-gray-300 border border-ios-border hover:border-gray-600'))
-                    }">
-                        ${label}
-                    </button>
-                `;
-            }).join('');
+            }
 
             const activePill = document.getElementById(`gw-pill-${state.activeGwId}`);
-            if (activePill && container && lastCenteredGwId !== state.activeGwId) {
+            if (activePill && (lastCenteredGwId !== state.activeGwId || container.dataset.didInitialCenter !== '1')) {
                 lastCenteredGwId = state.activeGwId;
-                requestAnimationFrame(() => {
-                    if (typeof activePill.getBoundingClientRect === 'function' && typeof container.getBoundingClientRect === 'function') {
-                        const cRect = container.getBoundingClientRect();
-                        const pRect = activePill.getBoundingClientRect();
-                        const delta = (pRect.left + (pRect.width / 2)) - (cRect.left + (cRect.width / 2));
-                        container.scrollLeft += delta;
-                    }
-                });
+                container.dataset.didInitialCenter = '1';
+                centerActiveGwPillInBar(container, activePill);
             }
         }
 
@@ -4197,6 +4397,14 @@
             return null;
         }
 
+        function getLocalFplMetaKey(kind, eventNum = null) {
+            if (kind === 'fixtures' && eventNum) {
+                const ev = Math.max(1, Math.min(38, Number(eventNum) || 1));
+                return `fixtures_ev_${ev}`;
+            }
+            return getFplCacheDocId(kind, eventNum);
+        }
+
         function formatArabicLastSyncTime(ms) {
             if (!ms || !Number.isFinite(Number(ms))) return 'بيانات محفوظة';
             try {
@@ -4545,8 +4753,12 @@
             }
 
             const cacheId = getFplCacheDocId(kind, eventNum);
+            const metaKey = getLocalFplMetaKey(kind, eventNum);
             const recordMeta = (source, syncedAtMs) => {
-                if (cacheId) fplCacheMeta.set(cacheId, { source, syncedAtMs });
+                if (metaKey) fplCacheMeta.set(metaKey, { source, syncedAtMs });
+                if (cacheId && cacheId !== metaKey && !eventNum) {
+                    fplCacheMeta.set(cacheId, { source, syncedAtMs });
+                }
             };
 
             // Tier 1: Same-origin Node /api/fpl/* proxy (bypass browser HTTP cache + 1 fast retry)
@@ -4835,6 +5047,7 @@
 
         function upsertGwFixturesIntoCachedSeason(gwNum, rawEvFixtures) {
             if (!gwNum || !Array.isArray(rawEvFixtures) || rawEvFixtures.length === 0) return;
+            cachedLiveFixturesByGw.set(Number(gwNum), rawEvFixtures);
             fplCatalog.fixturesByEvent.set(Number(gwNum), rawEvFixtures);
             if (!cachedPlSeasonData) {
                 cachedPlSeasonData = { bootstrap: null, fixtures: [] };
@@ -4865,11 +5078,20 @@
                         syncedAtMs: bootRes.syncedAtMs
                     });
                 }
-                mergePlSeasonDataIntoState(cachedPlSeasonData);
+                mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: false });
+                const resolvedActiveGwId = state.activeGwId;
+                const curGwNum = getGwNumberFromId(resolvedActiveGwId);
+                if (curGwNum) {
+                    const evFix = fplCatalog.fixturesByEvent.get(curGwNum) || [];
+                    if (evFix.length > 0) cachedLiveFixturesByGw.set(curGwNum, evFix);
+                }
                 maybeTriggerAdminSeasonSync();
+                if (resolvedActiveGwId && !matchesUiState.lastSyncByGw[resolvedActiveGwId]) {
+                    syncLiveScoresFromPlApi({ manual: false, gwId: resolvedActiveGwId, bypassThrottle: true });
+                }
                 await ensureFantasyLiveForSubmittedGws({ forceRefresh });
-                renderLeaderboard();
-                renderFantasyTab();
+                saveQuickPlCacheToLocalStorage();
+                renderAll();
                 maybeSyncAdminFantasyLockedPoints();
             } catch (err) {
                 console.warn('PL full schedule hydration skipped:', err);
@@ -5201,7 +5423,7 @@
             }
         }
 
-        async function syncLiveScoresFromPlApi({ manual = false, gwId = state.activeGwId } = {}) {
+        async function syncLiveScoresFromPlApi({ manual = false, gwId = state.activeGwId, bypassThrottle = false } = {}) {
             if (matchesUiState.isSyncingScores) return;
             const gwNum = getGwNumberFromId(gwId);
             const localFixtures = state.fixturesByGw[gwId] || [];
@@ -5210,8 +5432,13 @@
                 return;
             }
 
+            const nowMs = Date.now();
+            if (!manual && !bypassThrottle && (nowMs - (matchesUiState.lastSyncByGw[gwId] || 0) < 12000)) {
+                return;
+            }
+
             matchesUiState.isSyncingScores = true;
-            matchesUiState.lastSyncByGw[gwId] = Date.now();
+            matchesUiState.lastSyncByGw[gwId] = nowMs;
             const btn = document.getElementById('btn-sync-live-scores');
             if (btn && manual) {
                 btn.disabled = true;
@@ -5219,16 +5446,26 @@
             }
 
             try {
+                const shouldAlsoFetchFantasyLive = manual
+                    || hasLiveFantasyWindowForGw(gwId, gwNum, nowMs)
+                    || !fplCatalog.liveByGw.has(gwNum);
+                const livePromise = shouldAlsoFetchFantasyLive && (manual || nowMs - (fantasyUiState.lastLiveSyncByGw[gwNum] || 0) >= 15000)
+                    ? ensureFantasyLiveForGw(gwNum, { forceRefresh: true }).then(() => {
+                        fantasyUiState.lastLiveSyncByGw[gwNum] = Date.now();
+                    }).catch(() => null)
+                    : Promise.resolve(null);
+
                 const [fixRes, teamsMap] = await Promise.all([
                     fetchPlApiJsonWithMeta('fixtures', gwNum, { forceRefresh: true }),
-                    getPlTeamsLookup()
+                    getPlTeamsLookup(),
+                    livePromise
                 ]);
                 const rawFixtures = fixRes?.data;
                 if (!Array.isArray(rawFixtures) || rawFixtures.length === 0) {
                     throw new Error('No PL fixtures returned');
                 }
 
-                // Persist fresh API fixtures into cachedPlSeasonData so Firestore snapshot rebuilds never revert live scores!
+                // Persist fresh API fixtures into cachedPlSeasonData & overlay so Firestore snapshot rebuilds never revert live scores!
                 upsertGwFixturesIntoCachedSeason(gwNum, rawFixtures);
 
                 const byPair = new Map();
@@ -5293,6 +5530,7 @@
                     }
                 }
 
+                saveQuickPlCacheToLocalStorage();
                 renderAll();
                 if (manual) {
                     if (fixRes.source === 'cache') {
@@ -5331,14 +5569,19 @@
             if (!state || !state.activeGwId || matchesUiState.isSyncingScores) return;
 
             const gwId = state.activeGwId;
+            const gwNum = getGwNumberFromId(gwId);
             const lastSync = matchesUiState.lastSyncByGw[gwId] || 0;
-            if (nowMs - lastSync < 60000) return;
+            if (nowMs - lastSync < LIVE_AUTO_POLL_MS) return;
+
+            const fplEvFix = gwNum ? (fplCatalog.fixturesByEvent.get(gwNum) || []) : [];
+            const hasLiveApiMatch = fplEvFix.some(f => f.started && !f.finished);
 
             const fixtures = state.fixturesByGw[gwId] || [];
-            const hasPendingStartedMatch = fixtures.some(m => {
+            const hasPendingStartedMatch = hasLiveApiMatch || fixtures.some(m => {
                 const koMs = new Date(m.kickoffISO).getTime();
                 if (Number.isNaN(koMs) || nowMs < koMs) return false;
                 const meta = liveMatchMeta.get(m.id);
+                if (meta && meta.started && !meta.finished) return true;
                 if (meta && meta.finished && m.actualA !== null && m.actualB !== null) return false;
                 return (nowMs <= koMs + (4 * 3600000)) || (m.actualA === null || m.actualB === null);
             });
@@ -6989,6 +7232,10 @@
 
             try {
                 await Promise.allSettled(tasks);
+                applyCachedLiveFixturesOverlayToState();
+                saveQuickPlCacheToLocalStorage();
+                renderGameweekPills();
+                renderFixturesList();
                 renderFantasyTab();
                 renderLeaderboard();
                 maybeSyncAdminFantasyLockedPoints();
@@ -7002,7 +7249,7 @@
             if (!gwNum || gwNum < 1 || gwNum > 38) return null;
             const cacheId = getFplCacheDocId('live', gwNum);
             const cachedMeta = fplCacheMeta.get(cacheId) || null;
-            const isFreshLive = cachedMeta?.source === 'live' && cachedMeta?.syncedAtMs && (Date.now() - cachedMeta.syncedAtMs < 55000);
+            const isFreshLive = cachedMeta?.source === 'live' && cachedMeta?.syncedAtMs && (Date.now() - cachedMeta.syncedAtMs < 15000);
             if (!forceRefresh && fplCatalog.liveByGw.has(gwNum) && isFreshLive) {
                 return { map: fplCatalog.liveByGw.get(gwNum), meta: cachedMeta };
             }
@@ -7112,7 +7359,7 @@
             if (!gwNum) return;
 
             const lastSync = fantasyUiState.lastLiveSyncByGw[gwNum] || 0;
-            if (nowMs - lastSync < 60000) return;
+            if (nowMs - lastSync < LIVE_AUTO_POLL_MS) return;
 
             const hasActiveContext = currentTab === 'fantasy'
                 || currentTab === 'leaderboard'
@@ -7653,10 +7900,11 @@
                 const nameClass = isLiveMatch
                     ? 'text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-bold text-white truncate'
                     : 'text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-bold truncate';
+                const ptsDisplay = p.points !== null ? `${Number(p.points || 0)} pts` : '...';
                 const pointsLineHtml = isLiveMatch
-                    ? `<div class="text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-extrabold text-white leading-tight tabular-nums">${Number(p.points || 0)} pts</div>`
+                    ? `<div class="text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-extrabold text-white leading-tight tabular-nums">${ptsDisplay}</div>`
                     : (isFinishedMatch
-                        ? `<div class="text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-extrabold text-pl-purple leading-tight tabular-nums">${Number(p.points || 0)} pts</div>`
+                        ? `<div class="text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-extrabold text-pl-purple leading-tight tabular-nums">${ptsDisplay}</div>`
                         : `<div class="text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-extrabold text-slate-500 leading-tight tabular-nums">-</div>`);
                 const fixtureClass = isLiveMatch
                     ? 'text-[8px] min-[400px]:text-[9px] sm:text-[10px] font-semibold text-white/90 leading-tight whitespace-normal break-words'
