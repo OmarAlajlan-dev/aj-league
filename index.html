@@ -71,11 +71,12 @@
         :root {
             --safe-top: env(safe-area-inset-top, 0px);
             --safe-bottom: env(safe-area-inset-bottom, 0px);
-            --ios-bg: 11 14 20;
-            --ios-card: 21 26 35;
-            --ios-card-hover: 27 34 46;
-            --ios-border: 35 43 58;
-            --ios-subtle: 139 149 165;
+            --ios-bg: 9 12 18;
+            --ios-card: 18 24 34;
+            --ios-card-hover: 24 32 45;
+            --ios-surface-2: 13 18 26;
+            --ios-border: 34 43 59;
+            --ios-subtle: 142 153 172;
             --pl-mint: 0 255 133;
             --pl-cyan: 4 245 255;
         }
@@ -84,6 +85,7 @@
             --ios-bg: 241 245 249;
             --ios-card: 255 255 255;
             --ios-card-hover: 248 250 252;
+            --ios-surface-2: 241 245 249;
             --ios-border: 203 213 225;
             --ios-subtle: 71 85 105;
             --pl-mint: 5 150 105;
@@ -107,9 +109,12 @@
         body {
             font-family: 'Readex Pro', sans-serif;
             background-color: rgb(var(--ios-bg));
+            background-image:
+                radial-gradient(ellipse 80% 45% at 50% -10%, rgba(56, 0, 60, 0.34), transparent 70%),
+                radial-gradient(ellipse 55% 35% at 15% 15%, rgba(4, 245, 255, 0.06), transparent 65%);
             color: #f8fafc;
             margin: 0;
-            padding: 0 0 calc(82px + var(--safe-bottom)) 0;
+            padding: 0 0 calc(74px + var(--safe-bottom)) 0;
             overflow-x: clip;
             min-height: 100vh;
             transition: background-color 0.2s ease, color 0.2s ease;
@@ -117,6 +122,7 @@
 
         html.light, html.light body {
             color: #0f172a;
+            background-image: none;
         }
 
         /* Hide scrollbars on horizontal pill bars while keeping smooth touch scroll */
@@ -128,37 +134,79 @@
             scrollbar-width: none;
         }
 
-        /* iOS Glassmorphism Surfaces matching exact site background */
+        /* Broadcast Glassmorphism Header & Bottom Navigation (<=15% sticky viewport cap) */
         .ios-header {
-            background: rgba(11, 14, 20, 0.96);
+            background: rgba(9, 12, 18, 0.90);
             backdrop-filter: blur(18px);
             -webkit-backdrop-filter: blur(18px);
-            padding-top: max(10px, var(--safe-top));
+            padding-top: max(6px, var(--safe-top));
         }
 
         html.light .ios-header {
-            background: rgba(241, 245, 249, 0.96);
+            background: rgba(241, 245, 249, 0.92);
         }
 
         .ios-tabbar {
-            background: rgba(21, 26, 35, 0.92);
+            background: rgba(14, 19, 28, 0.94);
             backdrop-filter: blur(20px);
             -webkit-backdrop-filter: blur(20px);
-            padding-bottom: max(10px, var(--safe-bottom));
+            padding-bottom: max(6px, var(--safe-bottom));
         }
 
         html.light .ios-tabbar {
-            background: rgba(255, 255, 255, 0.95);
+            background: rgba(255, 255, 255, 0.96);
         }
 
+        .broadcast-card,
         .match-card {
             background-color: rgb(var(--ios-card));
             border: 1px solid rgb(var(--ios-border));
-            transition: transform 0.15s ease, border-color 0.2s ease, background-color 0.2s ease;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 10px 26px -16px rgba(0, 0, 0, 0.72);
+            transition: transform 0.16s ease, border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
         }
 
+        .match-card.match-live {
+            border-color: rgba(0, 255, 133, 0.35);
+            box-shadow: inset 0 1px 0 rgba(0, 255, 133, 0.12), 0 12px 28px -16px rgba(0, 255, 133, 0.22);
+        }
+
+        html.light .broadcast-card,
         html.light .match-card {
-            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+            box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
+        }
+
+        .crest-spotlight {
+            position: relative;
+        }
+        .crest-spotlight::before {
+            content: '';
+            position: absolute;
+            inset: -4px;
+            border-radius: 9999px;
+            background: radial-gradient(circle, rgba(255, 255, 255, 0.08) 0%, transparent 72%);
+            pointer-events: none;
+        }
+        html.light .crest-spotlight::before {
+            background: radial-gradient(circle, rgba(15, 23, 42, 0.05) 0%, transparent 72%);
+        }
+
+        .sheet-handle {
+            width: 40px;
+            height: 4px;
+            border-radius: 9999px;
+            background: rgba(255, 255, 255, 0.22);
+            margin: 0 auto 10px auto;
+        }
+        html.light .sheet-handle {
+            background: rgba(15, 23, 42, 0.18);
+        }
+
+        @keyframes skeletonShimmer {
+            0%, 100% { opacity: 0.45; }
+            50% { opacity: 0.85; }
+        }
+        .skeleton-pulse {
+            animation: skeletonShimmer 1.5s ease-in-out infinite;
         }
 
         /* Light Mode Adaptive Contrast Overrides */
@@ -217,7 +265,7 @@
             background: linear-gradient(135deg, #e90052 0%, #9b0047 100%);
         }
 
-        /* Smooth modal slide-up on mobile */
+        /* Smooth modal slide-up & inline card drawer reveal */
         @keyframes sheetUp {
             from {
                 opacity: 0;
@@ -231,20 +279,36 @@
         .animate-sheet {
             animation: sheetUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
         }
+        @keyframes inlineExpand {
+            from {
+                opacity: 0;
+                transform: translateY(-4px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+        .animate-inline-expand {
+            animation: inlineExpand 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+        }
 
-        /* Official FPL Free Hit Striped Green Pitch */
+        /* Official FPL Free Hit Striped Green Pitch + Broadcast Stadium Vignette */
         .fpl-pitch {
-            background: repeating-linear-gradient(
-                180deg,
-                #009944 0px,
-                #009944 38px,
-                #00a64b 38px,
-                #00a64b 76px
-            );
-            box-shadow: inset 0 0 36px rgba(0, 0, 0, 0.28);
+            background-color: #009944;
+            background-image:
+                radial-gradient(ellipse 85% 60% at 50% 45%, rgba(0, 255, 133, 0.10), transparent 72%),
+                repeating-linear-gradient(
+                    180deg,
+                    #009944 0px,
+                    #009944 38px,
+                    #00a64b 38px,
+                    #00a64b 76px
+                );
+            box-shadow: inset 0 0 44px rgba(0, 0, 0, 0.34);
         }
         .fpl-bench-tray {
-            background: rgba(255, 255, 255, 0.16);
+            background: rgba(9, 12, 18, 0.28);
             backdrop-filter: blur(8px);
             -webkit-backdrop-filter: blur(8px);
         }
@@ -279,38 +343,37 @@
 </head>
 <body class="antialiased selection:bg-pl-magenta selection:text-white">
 
-    <!-- ==================== TOP STICKY HEADER ==================== -->
-    <header class="ios-header sticky top-0 z-40 border-b border-ios-border px-3.5 pb-2.5">
-        <div class="max-w-2xl mx-auto grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-            <!-- Right Side (RTL start): Live Time, Date & Season -->
+    <!-- ==================== COMPACT BROADCAST STICKY HEADER ==================== -->
+    <header class="ios-header sticky top-0 z-40 border-b border-ios-border/80 px-3.5 sm:px-5 pb-1.5">
+        <div class="max-w-5xl mx-auto grid grid-cols-[1fr_auto_1fr] items-center gap-2 min-h-[44px]">
+            <!-- Right Side (RTL start): Compact Live Time & Date/Season -->
             <div class="justify-self-start flex flex-col items-start text-right min-w-0">
-                <div class="flex items-center gap-1 text-white" title="الساعة الآن">
-                    <i class="fa-regular fa-clock text-pl-cyan text-[10px] sm:text-xs shrink-0"></i>
-                    <span id="live-clock-text" class="text-[11px] sm:text-xs font-extrabold tracking-wide tabular-nums whitespace-nowrap leading-tight">--:--:--</span>
+                <div class="flex items-center gap-1.5 text-white" title="الساعة الآن">
+                    <span class="w-1.5 h-1.5 rounded-full bg-pl-mint animate-pulse shrink-0"></span>
+                    <span id="live-clock-text" class="text-[11px] sm:text-xs font-extrabold tracking-wide tabular-nums whitespace-nowrap leading-none">--:--:--</span>
                 </div>
-                <div id="live-date-text" class="text-[10px] sm:text-[11px] font-medium text-gray-300 tabular-nums whitespace-nowrap leading-tight mt-0.5">
-                    ---
-                </div>
-                <div class="text-[10px] font-bold text-pl-mint tracking-wide whitespace-nowrap leading-tight mt-0.5">
-                    PL 26/27
+                <div class="flex items-center gap-1 text-[9.5px] sm:text-[10.5px] text-ios-subtle whitespace-nowrap leading-tight mt-1">
+                    <span id="live-date-text" class="font-medium tabular-nums truncate max-w-[110px] sm:max-w-none">---</span>
+                    <span aria-hidden="true">·</span>
+                    <span class="font-bold text-pl-mint">PL 26/27</span>
                 </div>
             </div>
 
-            <!-- Center: Big Unframed Aj League Logo (Seamless Background) -->
+            <!-- Center: Sleek Unframed Aj League Emblem -->
             <div class="justify-self-center flex items-center justify-center">
-                <img id="header-brand-logo" src="/assets/aistudio/Aj-League-Logo_3a033d79.jpg" alt="Aj League" class="h-14 sm:h-16 w-auto object-contain select-none transition-opacity duration-200">
+                <img id="header-brand-logo" src="/assets/aistudio/Aj-League-Logo_3a033d79.jpg" alt="Aj League" class="h-10 sm:h-11 w-auto object-contain select-none transition-opacity duration-200">
             </div>
 
             <!-- Left Side (RTL end): Theme Switch + Admin Utility Controls -->
             <div class="justify-self-end flex items-center gap-1 sm:gap-1.5 min-w-0">
-                <button id="theme-toggle-btn" type="button" onclick="toggleTheme()" title="تبديل المظهر (فاتح / داكن)" class="min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-amber-300 flex items-center justify-center gap-1.5 transition active:scale-95 shrink-0">
-                    <i id="theme-toggle-icon" class="fa-solid fa-sun text-sm"></i>
+                <button id="theme-toggle-btn" type="button" onclick="toggleTheme()" title="تبديل المظهر (فاتح / داكن)" class="min-h-[38px] min-w-[38px] px-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-amber-300 flex items-center justify-center transition active:scale-95 shrink-0">
+                    <i id="theme-toggle-icon" class="fa-solid fa-sun text-xs sm:text-sm"></i>
                 </button>
-                <button id="auth-status-btn" onclick="handleAuthClick()" title="دخول اختياري للمشرف (إضافة التوقعات متاحة للجميع بدون تسجيل)" class="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-gray-200 flex items-center gap-1.5 transition active:scale-95 shrink-0">
+                <button id="auth-status-btn" onclick="handleAuthClick()" title="دخول اختياري للمشرف (إضافة التوقعات متاحة للجميع بدون تسجيل)" class="min-h-[38px] px-2.5 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-gray-200 flex items-center gap-1.5 transition active:scale-95 shrink-0">
                     <i class="fa-brands fa-google text-pl-mint"></i>
                     <span class="hidden sm:inline">المشرف</span>
                 </button>
-                <button id="reset-gw-btn" onclick="confirmResetCurrentGwPredictions()" title="تصفير توقعات الجولة الحالية (للمشرف فقط)" class="hidden min-h-[38px] px-2.5 py-1.5 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-gray-300 hover:text-pl-magenta flex items-center gap-1.5 transition active:scale-95 shrink-0">
+                <button id="reset-gw-btn" onclick="confirmResetCurrentGwPredictions()" title="تصفير توقعات الجولة الحالية (للمشرف فقط)" class="hidden min-h-[38px] px-2.5 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-gray-300 hover:text-pl-magenta flex items-center gap-1.5 transition active:scale-95 shrink-0">
                     <i class="fa-solid fa-eraser text-pl-magenta"></i>
                     <span class="hidden sm:inline">تصفير الجولة</span>
                 </button>
@@ -322,7 +385,7 @@
     </header>
 
     <!-- ==================== MAIN CONTENT AREA ==================== -->
-    <main class="max-w-2xl mx-auto px-3.5 pt-3.5 space-y-4">
+    <main class="max-w-5xl mx-auto px-3.5 sm:px-5 pt-3 space-y-3.5">
 
         <!-- HORIZONTAL GAMEWEEK SELECTOR BAR -->
         <section aria-label="اختيار الجولة" class="flex items-center gap-2">
@@ -339,15 +402,15 @@
             </button>
         </section>
 
-        <!-- GAMEWEEK DEADLINE BANNER -->
-        <section id="deadline-card" class="rounded-2xl bg-ios-card border border-ios-border p-4 pr-5 space-y-3.5 relative overflow-hidden">
+        <!-- GAMEWEEK DEADLINE BANNER (Matches tab only) -->
+        <section id="deadline-card" class="broadcast-card rounded-2xl p-3.5 sm:p-4 pr-5 space-y-3 relative overflow-hidden">
             <div class="absolute inset-y-0 right-0 w-1.5 bg-pl-mint" id="deadline-accent-bar"></div>
 
             <!-- Deadline Info Row -->
             <div class="flex items-center justify-between gap-2.5">
                 <div class="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                    <div id="deadline-icon-box" class="w-10 h-10 rounded-xl bg-pl-purple/60 border border-pl-magenta/30 flex items-center justify-center text-pl-mint shrink-0">
-                        <i class="fa-solid fa-hourglass-half text-base"></i>
+                    <div id="deadline-icon-box" class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-pl-purple/60 border border-pl-magenta/30 flex items-center justify-center text-pl-mint shrink-0">
+                        <i class="fa-solid fa-hourglass-half text-sm sm:text-base"></i>
                     </div>
                     <div class="min-w-0 flex-1">
                         <div id="deadline-subtitle" class="text-[11px] text-ios-subtle font-medium">الديدلاين للتوقعات (قبل أول مباراة بساعة ونص)</div>
@@ -362,26 +425,26 @@
             </div>
 
             <!-- Live Countdown Timer (automatically hidden & summarized when deadline ends) -->
-            <div id="deadline-countdown-wrapper" class="rounded-xl bg-ios-bg/90 border border-ios-border p-3 space-y-2.5">
-                <div id="deadline-countdown-heading" class="text-center text-base sm:text-lg font-extrabold tracking-tight text-pl-mint">
+            <div id="deadline-countdown-wrapper" class="rounded-xl bg-ios-bg/90 border border-ios-border p-2.5 sm:p-3 space-y-2">
+                <div id="deadline-countdown-heading" class="text-center text-sm sm:text-base font-extrabold tracking-tight text-pl-mint">
                     الباقي على الديدلاين!
                 </div>
                 <div id="deadline-countdown-box" class="grid grid-cols-4 gap-2">
-                    <div class="rounded-xl bg-ios-card border border-ios-border py-2.5 px-1 text-center">
-                        <div id="cd-days" class="text-lg sm:text-xl font-extrabold text-pl-mint tabular-nums leading-none">00</div>
-                        <div class="text-[11px] font-medium text-ios-subtle mt-1.5">يوم</div>
+                    <div class="rounded-xl bg-ios-card border border-ios-border py-2 px-1 text-center">
+                        <div id="cd-days" class="text-base sm:text-xl font-extrabold text-pl-mint tabular-nums leading-none">00</div>
+                        <div class="text-[10.5px] font-medium text-ios-subtle mt-1">يوم</div>
                     </div>
-                    <div class="rounded-xl bg-ios-card border border-ios-border py-2.5 px-1 text-center">
-                        <div id="cd-hours" class="text-lg sm:text-xl font-extrabold text-pl-mint tabular-nums leading-none">00</div>
-                        <div class="text-[11px] font-medium text-ios-subtle mt-1.5">ساعة</div>
+                    <div class="rounded-xl bg-ios-card border border-ios-border py-2 px-1 text-center">
+                        <div id="cd-hours" class="text-base sm:text-xl font-extrabold text-pl-mint tabular-nums leading-none">00</div>
+                        <div class="text-[10.5px] font-medium text-ios-subtle mt-1">ساعة</div>
                     </div>
-                    <div class="rounded-xl bg-ios-card border border-ios-border py-2.5 px-1 text-center">
-                        <div id="cd-mins" class="text-lg sm:text-xl font-extrabold text-pl-mint tabular-nums leading-none">00</div>
-                        <div class="text-[11px] font-medium text-ios-subtle mt-1.5">دقيقة</div>
+                    <div class="rounded-xl bg-ios-card border border-ios-border py-2 px-1 text-center">
+                        <div id="cd-mins" class="text-base sm:text-xl font-extrabold text-pl-mint tabular-nums leading-none">00</div>
+                        <div class="text-[10.5px] font-medium text-ios-subtle mt-1">دقيقة</div>
                     </div>
-                    <div class="rounded-xl bg-ios-card border border-ios-border py-2.5 px-1 text-center">
-                        <div id="cd-secs" class="text-lg sm:text-xl font-extrabold text-pl-cyan tabular-nums leading-none">00</div>
-                        <div class="text-[11px] font-medium text-ios-subtle mt-1.5">ثانية</div>
+                    <div class="rounded-xl bg-ios-card border border-ios-border py-2 px-1 text-center">
+                        <div id="cd-secs" class="text-base sm:text-xl font-extrabold text-pl-cyan tabular-nums leading-none">00</div>
+                        <div class="text-[10.5px] font-medium text-ios-subtle mt-1">ثانية</div>
                     </div>
                 </div>
             </div>
@@ -395,40 +458,39 @@
 
         <!-- ==================== TAB 1: MATCHES & PREDICTIONS ==================== -->
         <section id="tab-matches" class="space-y-3">
-            <!-- Predictor Filter & Add New Predictor Bar -->
+            <!-- Predictor Filter & Remembered Identity ("أنا") + Add Predictor -->
             <div class="flex items-center justify-between gap-2">
-                <div id="predictor-filter-pills" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                <div id="predictor-filter-pills" class="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
                     <!-- Predictor pills injected by JS -->
                 </div>
-                <button onclick="openNewPredictorModal()" class="min-h-[44px] shrink-0 px-3.5 py-2 rounded-xl pl-accent-gradient text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shadow-md shadow-pl-magenta/20 active:scale-95 transition">
+                <button onclick="openNewPredictorModal()" class="min-h-[44px] shrink-0 px-3 py-2 rounded-xl pl-accent-gradient text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shadow-md shadow-pl-magenta/20 active:scale-95 transition">
                     <i class="fa-solid fa-user-plus"></i>
-                    <span>إضافة متوقع يديد</span>
+                    <span class="hidden sm:inline">إضافة متوقع يديد</span>
+                    <span class="sm:hidden">متوقع</span>
                 </button>
             </div>
 
-            <!-- Matches Live Sync & View Mode Toolbar -->
-            <div class="rounded-2xl bg-ios-card border border-ios-border p-2.5">
-                <div class="flex items-center gap-2">
-                    <button type="button" id="btn-sync-live-scores" onclick="syncLiveScoresFromPlApi({ manual: true })" title="تحديث نتائج المباريات مباشرة من الدوري الإنجليزي" class="flex-1 min-h-[44px] px-3 py-2 rounded-xl pl-badge-gradient hover:opacity-95 border border-pl-magenta/40 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition active:scale-95">
-                        <i class="fa-solid fa-satellite-dish text-pl-mint"></i>
-                        <span>تحديث النتائج</span>
-                    </button>
-                    <button type="button" id="btn-toggle-compact-matches" onclick="toggleCompactMatchesView()" title="التبديل بين العرض المفصل والعرض المضغوط" class="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-xs font-semibold text-gray-200 flex items-center justify-center gap-1.5 whitespace-nowrap transition active:scale-95">
-                        <i class="fa-solid fa-compress text-pl-cyan"></i>
-                        <span>عرض مضغوط</span>
-                    </button>
-                </div>
+            <!-- Match Toolbar: Full-Width Live Sync + Compact Toggle -->
+            <div class="grid grid-cols-2 gap-2">
+                <button type="button" id="btn-sync-live-scores" onclick="syncLiveScoresFromPlApi({ manual: true })" title="تحديث نتائج المباريات مباشرة من الدوري الإنجليزي" class="w-full min-h-[42px] px-3 py-2 rounded-xl pl-badge-gradient hover:opacity-95 border border-pl-magenta/40 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition active:scale-95">
+                    <i class="fa-solid fa-satellite-dish text-pl-mint"></i>
+                    <span>تحديث النتائج</span>
+                </button>
+                <button type="button" id="btn-toggle-compact-matches" onclick="toggleCompactMatchesView()" title="التبديل بين العرض المفصل والعرض المضغوط" class="w-full min-h-[42px] px-3 py-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs font-semibold text-gray-200 flex items-center justify-center gap-1.5 whitespace-nowrap transition active:scale-95">
+                    <i class="fa-solid fa-compress text-pl-cyan"></i>
+                    <span>عرض مضغوط</span>
+                </button>
             </div>
 
-            <!-- Chronological Fixtures Container -->
-            <div id="fixtures-list" class="space-y-3">
-                <!-- Match Cards injected by JS -->
+            <!-- Chronological Fixtures Grid (1-col mobile, 2-col desktop broadcast grid) -->
+            <div id="fixtures-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
+                <!-- Match Cards or Broadcast Skeletons injected by JS -->
             </div>
         </section>
 
         <!-- ==================== TAB 2: LEADERBOARD ==================== -->
         <section id="tab-leaderboard" class="hidden space-y-3.5">
-            <div class="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-4">
+            <div class="broadcast-card rounded-2xl p-4 sm:p-5 space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2 border-b border-ios-border pb-3">
                     <div>
                         <h2 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
@@ -442,17 +504,17 @@
 
                     <!-- Leaderboard Scope Toggle -->
                     <div class="inline-flex p-1 rounded-xl bg-ios-bg border border-ios-border text-xs">
-                        <button id="lb-scope-gw" onclick="setLeaderboardScope('gw')" class="px-3 py-1.5 rounded-lg font-semibold transition bg-pl-purple text-white border border-pl-magenta/40">
+                        <button id="lb-scope-gw" onclick="setLeaderboardScope('gw')" class="min-h-[38px] px-3 py-1.5 rounded-lg font-semibold transition bg-pl-purple text-white border border-pl-magenta/40">
                             الجولة الحالية
                         </button>
-                        <button id="lb-scope-all" onclick="setLeaderboardScope('all')" class="px-3 py-1.5 rounded-lg font-medium transition text-ios-subtle hover:text-white">
+                        <button id="lb-scope-all" onclick="setLeaderboardScope('all')" class="min-h-[38px] px-3 py-1.5 rounded-lg font-medium transition text-ios-subtle hover:text-white">
                             الترتيب العام
                         </button>
                     </div>
                 </div>
 
-                <!-- Standings List / Table -->
-                <div id="leaderboard-content" class="space-y-2.5">
+                <!-- Standings Podium & Ranked List -->
+                <div id="leaderboard-content" class="space-y-3">
                     <!-- Leaderboard rows injected by JS -->
                 </div>
             </div>
@@ -461,18 +523,18 @@
         <!-- ==================== TAB 3: FPL FREE HIT SQUADS (PITCH VIEW) ==================== -->
         <section id="tab-fantasy" class="hidden space-y-3.5">
             <!-- Header & Predictor Switcher -->
-            <div class="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-3">
-                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-ios-border pb-3">
-                    <div class="min-w-0">
+            <div class="broadcast-card rounded-2xl p-3.5 sm:p-4 space-y-3">
+                <div class="flex items-center justify-between gap-2.5 border-b border-ios-border pb-3">
+                    <div class="flex-1 min-w-0">
                         <h2 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
-                            <i class="fa-solid fa-shirt text-pl-mint"></i>
-                            <span>تشكيلات الفانتازي (Free Hit)</span>
+                            <i class="fa-solid fa-shirt text-pl-mint shrink-0"></i>
+                            <span class="truncate">تشكيلات الفانتازي (Free Hit)</span>
                         </h2>
-                        <p class="text-[11px] text-ios-subtle mt-0.5 tabular-nums">
+                        <p class="text-[11px] text-ios-subtle mt-0.5 tabular-nums leading-snug">
                             15 لاعب · ميزانية 100.0m · تشكيلة جديدة لكل جولة
                         </p>
                     </div>
-                    <button type="button" id="btn-sync-fantasy-live" onclick="syncActiveFantasyLivePoints({ manual: true })" class="min-h-[44px] px-3 py-2 rounded-xl pl-badge-gradient hover:opacity-95 border border-pl-magenta/40 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition active:scale-95">
+                    <button type="button" id="btn-sync-fantasy-live" onclick="syncActiveFantasyLivePoints({ manual: true })" class="min-h-[42px] px-3 py-2 rounded-xl pl-badge-gradient hover:opacity-95 border border-pl-magenta/40 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition active:scale-95">
                         <i class="fa-solid fa-arrows-rotate text-pl-mint"></i>
                         <span>تحديث النقاط</span>
                     </button>
@@ -509,7 +571,7 @@
 
         <!-- ==================== TAB 4: FPL STATS DASHBOARD ==================== -->
         <section id="tab-stats" class="hidden space-y-3.5">
-            <div class="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-3.5">
+            <div class="broadcast-card rounded-2xl p-3.5 sm:p-4 space-y-3">
                 <!-- Header & Actions -->
                 <div class="flex items-center justify-between gap-2 border-b border-ios-border pb-3">
                     <div class="min-w-0">
@@ -577,30 +639,30 @@
                 </div>
             </div>
 
-            <!-- Stats Results List -->
-            <div id="stats-content" class="space-y-3">
+            <!-- Stats Results Grid (1-col mobile, 2-col desktop) -->
+            <div id="stats-content" class="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
                 <!-- Cards rendered dynamically by renderStatsContent() -->
             </div>
         </section>
 
     </main>
 
-    <!-- ==================== BOTTOM iOS TAB BAR ==================== -->
-    <nav id="nav-tabs" aria-label="التنقل الرئيسي" class="ios-tabbar fixed bottom-0 inset-x-0 z-40 border-t border-ios-border px-2 pt-1.5">
-        <div class="max-w-2xl mx-auto grid grid-cols-4 gap-1">
-            <button id="nav-btn-matches" onclick="showTab('matches')" class="min-h-[48px] flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-pl-mint font-bold transition">
+    <!-- ==================== BOTTOM THUMB-ZONE TAB BAR ==================== -->
+    <nav id="nav-tabs" aria-label="التنقل الرئيسي" class="ios-tabbar fixed bottom-0 inset-x-0 z-40 border-t border-ios-border/80 px-2 pt-1">
+        <div class="max-w-5xl mx-auto grid grid-cols-4 gap-1">
+            <button id="nav-btn-matches" onclick="showTab('matches')" class="min-h-[48px] flex flex-col items-center justify-center py-1 px-1 rounded-xl text-pl-mint font-bold transition">
                 <i class="fa-solid fa-futbol text-base sm:text-lg mb-0.5"></i>
                 <span class="text-[10px] sm:text-[11px] whitespace-nowrap">المباريات</span>
             </button>
-            <button id="nav-btn-fantasy" onclick="showTab('fantasy')" class="min-h-[48px] flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-ios-subtle hover:text-white font-medium transition">
+            <button id="nav-btn-fantasy" onclick="showTab('fantasy')" class="min-h-[48px] flex flex-col items-center justify-center py-1 px-1 rounded-xl text-ios-subtle hover:text-white font-medium transition">
                 <i class="fa-solid fa-shirt text-base sm:text-lg mb-0.5"></i>
                 <span class="text-[10px] sm:text-[11px] whitespace-nowrap">التشكيلات</span>
             </button>
-            <button id="nav-btn-leaderboard" onclick="showTab('leaderboard')" class="min-h-[48px] flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-ios-subtle hover:text-white font-medium transition">
+            <button id="nav-btn-leaderboard" onclick="showTab('leaderboard')" class="min-h-[48px] flex flex-col items-center justify-center py-1 px-1 rounded-xl text-ios-subtle hover:text-white font-medium transition">
                 <i class="fa-solid fa-trophy text-base sm:text-lg mb-0.5"></i>
                 <span class="text-[10px] sm:text-[11px] whitespace-nowrap">جدول الترتيب</span>
             </button>
-            <button id="nav-btn-stats" onclick="showTab('stats')" class="min-h-[48px] flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-ios-subtle hover:text-white font-medium transition">
+            <button id="nav-btn-stats" onclick="showTab('stats')" class="min-h-[48px] flex flex-col items-center justify-center py-1 px-1 rounded-xl text-ios-subtle hover:text-white font-medium transition">
                 <i class="fa-solid fa-chart-column text-base sm:text-lg mb-0.5"></i>
                 <span class="text-[10px] sm:text-[11px] whitespace-nowrap">الإحصائيات</span>
             </button>
@@ -610,12 +672,13 @@
     <!-- ==================== MODAL 1: ADD / EDIT PREDICTION ==================== -->
     <div id="modal-prediction" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-md bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl">
+            <div class="sheet-handle sm:hidden"></div>
             <div class="flex items-center justify-between border-b border-ios-border pb-3">
                 <h3 id="modal-pred-heading" class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
                     <i class="fa-solid fa-pen-nib text-pl-magenta"></i>
                     <span>إضافة / تعديل توقع</span>
                 </h3>
-                <button onclick="closeModal('modal-prediction')" class="w-8 h-8 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
+                <button onclick="closeModal('modal-prediction')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -683,12 +746,13 @@
     <!-- ==================== MODAL 2: OFFICIAL MATCH RESULT ==================== -->
     <div id="modal-result" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-md bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl">
+            <div class="sheet-handle sm:hidden"></div>
             <div class="flex items-center justify-between border-b border-ios-border pb-3">
                 <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
                     <i class="fa-solid fa-square-check text-pl-mint"></i>
                     <span>النتيجة النهائية للمباراة</span>
                 </h3>
-                <button onclick="closeModal('modal-result')" class="w-8 h-8 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
+                <button onclick="closeModal('modal-result')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -731,12 +795,13 @@
     <!-- ==================== MODAL 3: NEW GAMEWEEK (AUTO API OR CUSTOM) ==================== -->
     <div id="modal-new-gw" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-md bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl">
+            <div class="sheet-handle sm:hidden"></div>
             <div class="flex items-center justify-between border-b border-ios-border pb-3">
                 <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
                     <i class="fa-solid fa-calendar-plus text-pl-mint"></i>
                     <span>إضافة أو جلب جولة (GW 1 - 38)</span>
                 </h3>
-                <button onclick="closeModal('modal-new-gw')" class="w-8 h-8 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
+                <button onclick="closeModal('modal-new-gw')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -769,12 +834,13 @@
     <!-- ==================== MODAL 3.5: ADD NEW PREDICTOR ==================== -->
     <div id="modal-new-predictor" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-md bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl">
+            <div class="sheet-handle sm:hidden"></div>
             <div class="flex items-center justify-between border-b border-ios-border pb-3">
                 <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
                     <i class="fa-solid fa-user-plus text-pl-mint"></i>
                     <span>إضافة متوقع يديد</span>
                 </h3>
-                <button onclick="closeModal('modal-new-predictor')" class="w-8 h-8 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
+                <button onclick="closeModal('modal-new-predictor')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -824,12 +890,13 @@
     <!-- ==================== MODAL 5: FPL METRICS GLOSSARY (INFO) ==================== -->
     <div id="modal-fpl-glossary" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-md bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto">
+            <div class="sheet-handle sm:hidden"></div>
             <div class="flex items-center justify-between border-b border-ios-border pb-3">
                 <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
                     <i class="fa-solid fa-circle-info text-pl-cyan"></i>
                     <span>دليل مصطلحات الفانتازي (FPL)</span>
                 </h3>
-                <button type="button" onclick="closeModal('modal-fpl-glossary')" class="w-10 h-10 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
+                <button type="button" onclick="closeModal('modal-fpl-glossary')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -866,12 +933,13 @@
     <!-- ==================== MODAL 6: QUICK EDIT FPL STAT ==================== -->
     <div id="modal-edit-stat" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-md bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl">
+            <div class="sheet-handle sm:hidden"></div>
             <div class="flex items-center justify-between border-b border-ios-border pb-3">
                 <div>
                     <h3 id="edit-stat-title" class="text-sm sm:text-base font-bold text-white">تعديل الإحصائيات</h3>
                     <p id="edit-stat-subtitle" class="text-[11px] text-ios-subtle mt-0.5"></p>
                 </div>
-                <button type="button" onclick="closeModal('modal-edit-stat')" class="w-10 h-10 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
+                <button type="button" onclick="closeModal('modal-edit-stat')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -953,6 +1021,7 @@
     <!-- ==================== MODAL 7: WHATSAPP EXPORT (ADMIN ONLY) ==================== -->
     <div id="modal-whatsapp" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-lg bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl max-h-[88vh] overflow-y-auto">
+            <div class="sheet-handle sm:hidden"></div>
             <div class="flex items-center justify-between border-b border-ios-border pb-3">
                 <div>
                     <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
@@ -961,7 +1030,7 @@
                     </h3>
                     <p class="text-[11px] text-ios-subtle mt-0.5">جاهز للنسخ واللصق مباشرة في قروب الواتساب</p>
                 </div>
-                <button type="button" onclick="closeModal('modal-whatsapp')" class="w-10 h-10 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
+                <button type="button" onclick="closeModal('modal-whatsapp')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -994,6 +1063,7 @@
     <!-- ==================== MODAL 8: FANTASY PLAYER PICKER ==================== -->
     <div id="modal-fantasy-picker" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-lg bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 space-y-3 shadow-2xl max-h-[90vh] flex flex-col">
+            <div class="sheet-handle sm:hidden shrink-0"></div>
             <div class="flex items-center justify-between border-b border-ios-border pb-3 shrink-0">
                 <div>
                     <h3 id="fantasy-picker-title" class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
@@ -1002,7 +1072,7 @@
                     </h3>
                     <p id="fantasy-picker-budget" class="text-[11px] text-pl-mint font-semibold tabular-nums mt-0.5">الميزانية المتبقية: £100.0m</p>
                 </div>
-                <button type="button" onclick="closeModal('modal-fantasy-picker')" class="w-10 h-10 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
+                <button type="button" onclick="closeModal('modal-fantasy-picker')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -1014,10 +1084,10 @@
                     <input id="fantasy-picker-search" type="text" oninput="onFantasyPickerSearch(this.value)" placeholder="ابحث باسم اللاعب أو النادي..." class="w-full min-h-[44px] rounded-xl bg-ios-bg border border-ios-border pr-9 pl-3 py-2 text-xs sm:text-sm text-white placeholder:text-ios-subtle focus:outline-none focus:border-pl-mint">
                 </div>
                 <div class="grid grid-cols-2 gap-2">
-                    <select id="fantasy-picker-club" onchange="onFantasyPickerClubChange(this.value)" class="min-h-[40px] rounded-xl bg-ios-bg border border-ios-border px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-pl-mint">
+                    <select id="fantasy-picker-club" onchange="onFantasyPickerClubChange(this.value)" class="min-h-[44px] rounded-xl bg-ios-bg border border-ios-border px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-pl-mint">
                         <option value="ALL">كل الأندية</option>
                     </select>
-                    <select id="fantasy-picker-sort" onchange="onFantasyPickerSortChange(this.value)" class="min-h-[40px] rounded-xl bg-ios-bg border border-ios-border px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-pl-mint">
+                    <select id="fantasy-picker-sort" onchange="onFantasyPickerSortChange(this.value)" class="min-h-[44px] rounded-xl bg-ios-bg border border-ios-border px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-pl-mint">
                         <option value="points">الأعلى نقاطاً</option>
                         <option value="price_desc">الأغلى سعراً</option>
                         <option value="price_asc">الأرخص سعراً</option>
@@ -1036,11 +1106,12 @@
     <!-- ==================== MODAL 9: FANTASY SLOT ACTION SHEET ==================== -->
     <div id="modal-fantasy-slot-action" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-sm bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-5 space-y-3 shadow-2xl">
+            <div class="sheet-handle sm:hidden"></div>
             <div class="flex items-center justify-between border-b border-ios-border pb-3">
                 <div id="fantasy-slot-action-header" class="min-w-0">
                     <!-- Player header injected by JS -->
                 </div>
-                <button type="button" onclick="closeModal('modal-fantasy-slot-action')" class="w-9 h-9 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center shrink-0">
+                <button type="button" onclick="closeModal('modal-fantasy-slot-action')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center shrink-0">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -1053,9 +1124,10 @@
     <!-- ==================== MODAL 10: FANTASY LIVE PLAYER BREAKDOWN ==================== -->
     <div id="modal-fantasy-player-info" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-sm bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-5 space-y-3.5 shadow-2xl">
+            <div class="sheet-handle sm:hidden"></div>
             <div class="flex items-center justify-between border-b border-ios-border pb-3">
                 <div id="fantasy-player-info-header" class="min-w-0"></div>
-                <button type="button" onclick="closeModal('modal-fantasy-player-info')" class="w-9 h-9 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center shrink-0">
+                <button type="button" onclick="closeModal('modal-fantasy-player-info')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center shrink-0">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -1066,17 +1138,18 @@
     <!-- ==================== MODAL 11: MATCH EVENTS (GOALS, ASSISTS, BONUS & DEFCON) ==================== -->
     <div id="modal-match-events" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
         <div class="animate-sheet w-full sm:max-w-lg bg-ios-card border border-ios-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl max-h-[88vh] flex flex-col">
+            <div class="sheet-handle sm:hidden shrink-0"></div>
             <div class="flex items-center justify-between gap-2 border-b border-ios-border pb-3 shrink-0">
                 <div id="match-events-header" class="min-w-0">
                     <h3 class="text-sm sm:text-base font-bold text-white">أحداث المباراة</h3>
                     <p class="text-[11px] text-ios-subtle">الأهداف، الصناعة، البونص و DEFCON</p>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
-                    <button type="button" id="btn-refresh-match-events" onclick="refreshMatchEventsModal()" title="تحديث بيانات المباراة من FPL" class="min-h-[36px] px-2.5 rounded-xl pl-badge-gradient hover:opacity-95 border border-pl-magenta/40 text-white text-[11px] font-semibold flex items-center gap-1 transition active:scale-95">
+                    <button type="button" id="btn-refresh-match-events" onclick="refreshMatchEventsModal()" title="تحديث بيانات المباراة من FPL" class="min-h-[40px] px-3 rounded-xl pl-badge-gradient hover:opacity-95 border border-pl-magenta/40 text-white text-[11px] font-semibold flex items-center gap-1 transition active:scale-95">
                         <i class="fa-solid fa-arrows-rotate text-pl-mint"></i>
                         <span>تحديث</span>
                     </button>
-                    <button type="button" onclick="closeModal('modal-match-events')" class="w-9 h-9 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
+                    <button type="button" onclick="closeModal('modal-match-events')" class="w-11 h-11 rounded-full bg-ios-bg text-gray-400 hover:text-white flex items-center justify-center">
                         <i class="fa-solid fa-xmark"></i>
                     </button>
                 </div>
@@ -1595,6 +1668,48 @@
             isSyncingScores: false,
             lastSyncByGw: {}
         };
+        const PINNED_PREDICTOR_STORAGE_KEY = 'aj_league_pinned_predictor';
+        function loadPinnedPredictor() {
+            try {
+                const val = localStorage.getItem(PINNED_PREDICTOR_STORAGE_KEY);
+                return val ? val.trim() : null;
+            } catch (e) {
+                return null;
+            }
+        }
+        let pinnedPredictor = loadPinnedPredictor();
+        function savePinnedPredictor(name, { silent = true } = {}) {
+            const clean = name ? String(name).trim() : null;
+            pinnedPredictor = clean || null;
+            try {
+                if (pinnedPredictor) {
+                    localStorage.setItem(PINNED_PREDICTOR_STORAGE_KEY, pinnedPredictor);
+                } else {
+                    localStorage.removeItem(PINNED_PREDICTOR_STORAGE_KEY);
+                }
+            } catch (e) {}
+            if (!silent && pinnedPredictor) {
+                showToast(`تم تثبيت اسمك: ${pinnedPredictor}`);
+            }
+        }
+        function getResolvedPreferredPredictor(match = null) {
+            const list = state?.predictors || [];
+            if (pinnedPredictor && list.includes(pinnedPredictor)) return pinnedPredictor;
+            if (filterPredictor !== 'all' && list.includes(filterPredictor)) return filterPredictor;
+            if (match && match.predictions) {
+                const firstMissing = list.find(p => !match.predictions[p]);
+                if (firstMissing) return firstMissing;
+            }
+            return list[0] || null;
+        }
+        const inlinePredState = {
+            matchId: null,
+            predictor: null,
+            scoreA: 0,
+            scoreB: 0,
+            note: '',
+            saving: false
+        };
 
         // ==================== INITIALIZATION & FIREBASE BOOTSTRAP ====================
         let clockInterval = null;
@@ -2087,9 +2202,33 @@
             );
         }
 
+        let initialAppVersion = null;
+        let lastVersionCheckAt = 0;
+
+        async function checkAppVersionAndAutoReload() {
+            const nowMs = Date.now();
+            if (nowMs - lastVersionCheckAt < 15000) return;
+            lastVersionCheckAt = nowMs;
+            try {
+                const res = await fetch(`/api/version?_=${nowMs}`, { cache: 'no-store', credentials: 'same-origin' });
+                if (!res.ok) return;
+                const data = await res.json();
+                if (!data?.version) return;
+                if (!initialAppVersion) {
+                    initialAppVersion = String(data.version);
+                    return;
+                }
+                if (String(data.version) !== initialAppVersion) {
+                    window.location.reload();
+                }
+            } catch {
+                // Ignore version probe errors offline
+            }
+        }
+
         async function initFirebase() {
             try {
-                const res = await fetch('/firebase-applet-config.json');
+                const res = await fetch('/firebase-applet-config.json', { cache: 'no-store', credentials: 'same-origin' });
                 if (!res.ok) throw new Error('Failed to load firebase-applet-config.json');
                 const firebaseConfig = await res.json();
 
@@ -2097,7 +2236,8 @@
                 db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
                 auth = getAuth(app);
 
-                await testConnection();
+                // Validate connection without blocking auth or real-time listeners on slow mobile networks
+                testConnection();
 
                 onAuthStateChanged(auth, (user) => {
                     currentUser = user;
@@ -2120,6 +2260,16 @@
             }
         }
 
+        function refreshLiveDataOnOpen() {
+            const nowMs = Date.now();
+            checkAppVersionAndAutoReload();
+            if (nowMs - lastFullScheduleHydrateAt > 20000) {
+                hydratePlScheduleInMemory({ forceRefresh: true });
+            }
+            maybeAutoSyncActiveGameweekScores(nowMs);
+            maybeAutoSyncActiveFantasyPoints(nowMs);
+        }
+
         document.addEventListener('DOMContentLoaded', () => {
             updateAuthButtonUI();
             ensureChronologicalSorting();
@@ -2128,15 +2278,19 @@
             renderAll();
             startLiveClockAndCountdown();
             initFirebase();
-            hydratePlScheduleInMemory({ forceRefresh: false });
+            checkAppVersionAndAutoReload();
+            hydratePlScheduleInMemory({ forceRefresh: true });
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState === 'visible') {
-                    const nowMs = Date.now();
-                    if (nowMs - lastFullScheduleHydrateAt > 120000) {
-                        hydratePlScheduleInMemory({ forceRefresh: true });
-                    }
-                    maybeAutoSyncActiveGameweekScores(nowMs);
-                    maybeAutoSyncActiveFantasyPoints(nowMs);
+                    refreshLiveDataOnOpen();
+                }
+            });
+            window.addEventListener('focus', () => {
+                refreshLiveDataOnOpen();
+            });
+            window.addEventListener('pageshow', (event) => {
+                if (event.persisted) {
+                    window.location.reload();
                 }
             });
         });
@@ -2481,7 +2635,7 @@
                 if (cdHours) cdHours.textContent = pad2(0);
                 if (cdMins) cdMins.textContent = pad2(0);
                 if (cdSecs) cdSecs.textContent = pad2(0);
-                if (deadlineCard) deadlineCard.className = `rounded-2xl bg-ios-card border border-ios-border px-3.5 py-2.5 pr-4 space-y-2 relative overflow-hidden${hiddenCls}`;
+                if (deadlineCard) deadlineCard.className = `broadcast-card rounded-2xl px-3.5 py-2.5 pr-4 space-y-2 relative overflow-hidden${hiddenCls}`;
                 if (deadlineIconBox) deadlineIconBox.className = 'w-8 h-8 rounded-lg bg-ios-bg border border-ios-border flex items-center justify-center text-ios-subtle shrink-0';
                 if (deadlineSubtitle) deadlineSubtitle.classList.add('hidden');
                 if (countdownWrapper) countdownWrapper.classList.add('hidden');
@@ -2510,7 +2664,7 @@
                 if (cdMins) cdMins.textContent = pad2(mins);
                 if (cdSecs) cdSecs.textContent = pad2(secs);
 
-                if (deadlineCard) deadlineCard.className = `rounded-2xl bg-ios-card border border-ios-border p-4 pr-5 space-y-3.5 relative overflow-hidden${hiddenCls}`;
+                if (deadlineCard) deadlineCard.className = `broadcast-card rounded-2xl p-4 pr-5 space-y-3.5 relative overflow-hidden${hiddenCls}`;
                 if (deadlineIconBox) {
                     deadlineIconBox.className = 'w-10 h-10 rounded-xl bg-pl-purple/60 border border-pl-magenta/30 flex items-center justify-center text-pl-mint shrink-0';
                     deadlineIconBox.innerHTML = '<i class="fa-solid fa-hourglass-half text-base"></i>';
@@ -2538,7 +2692,7 @@
                 if (cdSecs) cdSecs.textContent = pad2(0);
 
                 // Summarized compact deadline bar once deadline has passed
-                if (deadlineCard) deadlineCard.className = `rounded-2xl bg-ios-card border border-ios-border px-3.5 py-2.5 pr-4 space-y-2 relative overflow-hidden${hiddenCls}`;
+                if (deadlineCard) deadlineCard.className = `broadcast-card rounded-2xl px-3.5 py-2.5 pr-4 space-y-2 relative overflow-hidden${hiddenCls}`;
                 if (deadlineIconBox) {
                     deadlineIconBox.className = 'w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0';
                     deadlineIconBox.innerHTML = '<i class="fa-solid fa-lock text-xs"></i>';
@@ -2711,6 +2865,7 @@
             localSelectedGwId = gwId;
             state.activeGwId = gwId;
             fantasyUiState.swapSourceIdx = null;
+            fantasyUiState.selectedSlotIdx = null;
             fantasyUiState.adminEditingSquadId = null;
             renderAll();
             maybeAutoSyncActiveGameweekScores(Date.now());
@@ -2727,29 +2882,61 @@
             updateLiveClockAndCountdown();
         }
 
-        // 3. Render Predictor Filter Pills
+        // 3. Render Predictor Filter Pills + One-Tap Identity Pin
         function renderPredictorFilterPills() {
             const container = document.getElementById('predictor-filter-pills');
             if (!container) return;
             const pills = [
-                `<button onclick="setPredictorFilter('all')" class="min-h-[44px] shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition ${
+                `<button type="button" onclick="setPredictorFilter('all')" class="min-h-[40px] shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${
                     filterPredictor === 'all'
-                        ? 'bg-pl-mint text-ios-bg'
-                        : 'bg-ios-card text-gray-300 border border-ios-border'
+                        ? 'bg-pl-mint text-ios-bg shadow-sm shadow-pl-mint/25'
+                        : 'bg-ios-card text-gray-300 border border-ios-border hover:border-gray-500'
                 }">الكل</button>`
             ];
 
             state.predictors.forEach(name => {
+                const isPinned = pinnedPredictor === name;
+                const isActive = filterPredictor === name;
                 pills.push(`
-                    <button onclick="setPredictorFilter('${escapeJsSingleAttr(name)}')" class="min-h-[44px] shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition ${
-                        filterPredictor === name
-                            ? 'bg-pl-mint text-ios-bg'
-                            : 'bg-ios-card text-gray-300 border border-ios-border'
-                    }">${escapeHtml(name)}</button>
+                    <button type="button" onclick="setPredictorFilter('${escapeJsSingleAttr(name)}')" class="min-h-[40px] shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 transition ${
+                        isActive
+                            ? 'bg-pl-mint text-ios-bg shadow-sm shadow-pl-mint/25'
+                            : 'bg-ios-card text-gray-300 border border-ios-border hover:border-gray-500'
+                    }">
+                        ${isPinned ? `<i class="fa-solid fa-thumbtack text-[10px] ${isActive ? 'text-ios-bg' : 'text-pl-cyan'}" title="اسمي المثبت"></i>` : ''}
+                        <span>${escapeHtml(name)}</span>
+                    </button>
                 `);
             });
 
+            if (filterPredictor !== 'all' && state.predictors.includes(filterPredictor)) {
+                const alreadyPinned = pinnedPredictor === filterPredictor;
+                pills.push(`
+                    <button type="button" onclick="togglePinActivePredictor()" title="تثبيت اسمي لفتح التوقعات والتشكيلة تلقائياً باسمي" class="min-h-[40px] shrink-0 px-3 py-1.5 rounded-full text-[11px] font-semibold whitespace-nowrap inline-flex items-center gap-1 border transition active:scale-95 ${
+                        alreadyPinned
+                            ? 'bg-pl-cyan/15 border-pl-cyan/40 text-pl-cyan'
+                            : 'bg-ios-bg border-ios-border text-ios-subtle hover:text-white'
+                    }">
+                        <i class="fa-solid ${alreadyPinned ? 'fa-check' : 'fa-thumbtack'} text-[10px]"></i>
+                        <span>${alreadyPinned ? 'اسمي ✓' : 'تثبيت كاسمي'}</span>
+                    </button>
+                `);
+            }
+
             container.innerHTML = pills.join('');
+        }
+
+        function togglePinActivePredictor() {
+            if (filterPredictor === 'all' || !state.predictors.includes(filterPredictor)) return;
+            if (pinnedPredictor === filterPredictor) {
+                savePinnedPredictor(null, { silent: true });
+                showToast('تم إلغاء التثبيت');
+            } else {
+                savePinnedPredictor(filterPredictor, { silent: false });
+            }
+            renderPredictorFilterPills();
+            renderMatchToolbarAndFilters();
+            renderFixturesList();
         }
 
         function setPredictorFilter(name) {
@@ -2788,11 +2975,13 @@
             if (filterPredictor !== 'all') {
                 return !preds[filterPredictor];
             }
+            if (pinnedPredictor && state.predictors.includes(pinnedPredictor)) {
+                return !preds[pinnedPredictor];
+            }
             return state.predictors.some(p => !preds[p]);
         }
 
         function renderMatchToolbarAndFilters() {
-            matchesUiState.statusFilter = 'all';
             const compactBtn = document.getElementById('btn-toggle-compact-matches');
             if (compactBtn) {
                 compactBtn.innerHTML = matchesUiState.compactMode
@@ -2802,7 +2991,7 @@
         }
 
         function setMatchStatusFilter(status) {
-            matchesUiState.statusFilter = status;
+            matchesUiState.statusFilter = 'all';
             renderMatchToolbarAndFilters();
             renderFixturesList();
         }
@@ -2821,284 +3010,440 @@
             renderFixturesList();
         }
 
+        function toggleInlinePredictionDrawer(matchId, preferredPredictor = null) {
+            const fixtures = state.fixturesByGw[state.activeGwId] || [];
+            const match = fixtures.find(m => m.id === matchId);
+            if (!match) return;
+            if (!canEditPredictionsForGw(state.activeGwId)) {
+                showToast('انتهى الديدلاين — التعديل متاح للمشرف فقط');
+                return;
+            }
+
+            if (inlinePredState.matchId === matchId && !preferredPredictor) {
+                inlinePredState.matchId = null;
+                renderFixturesList();
+                return;
+            }
+
+            const targetPred = (preferredPredictor && state.predictors.includes(preferredPredictor))
+                ? preferredPredictor
+                : getResolvedPreferredPredictor(match);
+
+            if (!targetPred) {
+                openPredictionModal(matchId, null);
+                return;
+            }
+
+            const existing = match.predictions ? match.predictions[targetPred] : null;
+            inlinePredState.matchId = matchId;
+            inlinePredState.predictor = targetPred;
+            inlinePredState.scoreA = existing ? Number(existing.scoreA || 0) : 0;
+            inlinePredState.scoreB = existing ? Number(existing.scoreB || 0) : 0;
+            inlinePredState.note = existing ? (existing.note || '') : '';
+            inlinePredState.saving = false;
+            renderFixturesList();
+        }
+
+        function closeInlinePredictionDrawer() {
+            inlinePredState.matchId = null;
+            renderFixturesList();
+        }
+
+        function selectInlinePredictor(matchId, predictorName) {
+            const fixtures = state.fixturesByGw[state.activeGwId] || [];
+            const match = fixtures.find(m => m.id === matchId);
+            if (!match || !state.predictors.includes(predictorName)) return;
+            const existing = match.predictions ? match.predictions[predictorName] : null;
+            inlinePredState.matchId = matchId;
+            inlinePredState.predictor = predictorName;
+            inlinePredState.scoreA = existing ? Number(existing.scoreA || 0) : 0;
+            inlinePredState.scoreB = existing ? Number(existing.scoreB || 0) : 0;
+            inlinePredState.note = existing ? (existing.note || '') : '';
+            renderFixturesList();
+        }
+
+        function stepInlinePredictionScore(side, delta) {
+            const key = side === 'B' ? 'scoreB' : 'scoreA';
+            const nextVal = Math.max(0, Math.min(20, (Number(inlinePredState[key]) || 0) + delta));
+            inlinePredState[key] = nextVal;
+            const numEl = document.getElementById(`inline-score-${side.toLowerCase()}`);
+            if (numEl) numEl.textContent = String(nextVal);
+            const previewEl = document.getElementById('inline-winner-preview');
+            if (previewEl && inlinePredState.matchId) {
+                const fixtures = state.fixturesByGw[state.activeGwId] || [];
+                const match = fixtures.find(m => m.id === inlinePredState.matchId);
+                if (match) {
+                    const winner = computeWinnerLabel(inlinePredState.scoreA, inlinePredState.scoreB, match.teamA, match.teamB);
+                    previewEl.innerHTML = winner === 'تعادل'
+                        ? '<span class="text-ios-subtle font-semibold">التوقع: تعادل</span>'
+                        : `<span class="text-ios-subtle">الفوز: </span>${renderClubNameHtml(winner, 'font-bold text-pl-mint')}`;
+                }
+            }
+        }
+
+        function updateInlinePredictionNote(val) {
+            inlinePredState.note = String(val || '').slice(0, 500);
+        }
+
+        function renderInlinePredictionDrawerHtml(match) {
+            if (inlinePredState.matchId !== match.id) return '';
+            const selectedPred = (inlinePredState.predictor && state.predictors.includes(inlinePredState.predictor))
+                ? inlinePredState.predictor
+                : (state.predictors[0] || '');
+            const existing = match.predictions ? match.predictions[selectedPred] : null;
+            const canDelete = Boolean(existing && isVerifiedAdmin());
+            const winnerPreview = computeWinnerLabel(inlinePredState.scoreA, inlinePredState.scoreB, match.teamA, match.teamB);
+            const deadlineOpen = getGameweekDeadlineInfo(state.activeGwId).isOpen;
+
+            return `
+                <div class="animate-inline-expand rounded-2xl bg-ios-bg/95 border border-pl-magenta/40 p-3 space-y-3 mt-1">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 flex-1">
+                            ${state.predictors.map(pName => `
+                                <button type="button" onclick="selectInlinePredictor('${match.id}', '${escapeJsSingleAttr(pName)}')" class="min-h-[34px] shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                                    pName === selectedPred
+                                        ? 'pl-accent-gradient text-white shadow-sm'
+                                        : 'bg-ios-card text-gray-300 border border-ios-border hover:border-gray-500'
+                                }">${escapeHtml(pName)}</button>
+                            `).join('')}
+                        </div>
+                        <button type="button" onclick="closeInlinePredictionDrawer()" aria-label="إغلاق" class="w-9 h-9 rounded-full bg-ios-card text-ios-subtle hover:text-white flex items-center justify-center shrink-0">
+                            <i class="fa-solid fa-xmark text-xs"></i>
+                        </button>
+                    </div>
+
+                    ${(!deadlineOpen && isVerifiedAdmin()) ? `
+                        <div class="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 text-[10.5px] text-amber-300 font-medium flex items-center gap-1.5">
+                            <i class="fa-solid fa-shield-halved text-amber-400"></i>
+                            <span>تعديل بعد الديدلاين بصلاحية المشرف</span>
+                        </div>
+                    ` : ''}
+
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div class="rounded-xl bg-ios-card border border-ios-border p-2.5 text-center space-y-2">
+                            <div class="text-[11px] font-bold text-white truncate">${renderClubNameHtml(match.teamA)}</div>
+                            <div class="flex items-center justify-center gap-2">
+                                <button type="button" onclick="stepInlinePredictionScore('A', -1)" class="w-10 h-10 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-white font-bold text-base active:scale-90 transition">-</button>
+                                <span id="inline-score-a" class="min-w-[28px] text-lg font-extrabold text-pl-mint tabular-nums">${Number(inlinePredState.scoreA || 0)}</span>
+                                <button type="button" onclick="stepInlinePredictionScore('A', 1)" class="w-10 h-10 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-white font-bold text-base active:scale-90 transition">+</button>
+                            </div>
+                        </div>
+                        <div class="rounded-xl bg-ios-card border border-ios-border p-2.5 text-center space-y-2">
+                            <div class="text-[11px] font-bold text-white truncate">${renderClubNameHtml(match.teamB)}</div>
+                            <div class="flex items-center justify-center gap-2">
+                                <button type="button" onclick="stepInlinePredictionScore('B', -1)" class="w-10 h-10 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-white font-bold text-base active:scale-90 transition">-</button>
+                                <span id="inline-score-b" class="min-w-[28px] text-lg font-extrabold text-pl-mint tabular-nums">${Number(inlinePredState.scoreB || 0)}</span>
+                                <button type="button" onclick="stepInlinePredictionScore('B', 1)" class="w-10 h-10 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-white font-bold text-base active:scale-90 transition">+</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="inline-winner-preview" class="text-center text-[11px]">
+                        ${winnerPreview === 'تعادل'
+                            ? '<span class="text-ios-subtle font-semibold">التوقع: تعادل</span>'
+                            : `<span class="text-ios-subtle">الفوز: </span>${renderClubNameHtml(winnerPreview, 'font-bold text-pl-mint')}`}
+                    </div>
+
+                    <input type="text" value="${escapeHtml(inlinePredState.note || '')}" oninput="updateInlinePredictionNote(this.value)" placeholder="ملاحظة المسجلين (اختياري)..." class="w-full min-h-[42px] rounded-xl bg-ios-card border border-ios-border px-3 py-2 text-xs text-white placeholder:text-ios-subtle focus:outline-none focus:border-pl-mint">
+
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="saveInlinePrediction('${match.id}')" ${inlinePredState.saving ? 'disabled' : ''} class="flex-1 min-h-[44px] py-2.5 rounded-xl pl-accent-gradient text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-pl-magenta/20 active:scale-[0.99] transition">
+                            <i class="fa-solid ${inlinePredState.saving ? 'fa-spinner fa-spin' : 'fa-check'}"></i>
+                            <span>حفظ توقع ${escapeHtml(selectedPred)}</span>
+                        </button>
+                        ${canDelete ? `
+                            <button type="button" onclick="deleteInlinePrediction('${match.id}', '${escapeJsSingleAttr(selectedPred)}')" class="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-400 text-xs font-semibold transition">
+                                حذف
+                            </button>
+                        ` : ''}
+                    </div>
+                </div>
+            `;
+        }
+
         // 4. Render Chronological Fixtures List for Active Gameweek
         function renderFixturesList() {
             return runWithoutScrollJump(() => {
                 const container = document.getElementById('fixtures-list');
                 if (!container) return;
-            const fixtures = state.fixturesByGw[state.activeGwId] || [];
+                const fixtures = state.fixturesByGw[state.activeGwId] || [];
 
-            if (fixtures.length === 0) {
-                container.innerHTML = `
-                    <div class="rounded-2xl bg-ios-card border border-ios-border p-8 text-center space-y-2">
-                        <i class="fa-regular fa-calendar-xmark text-2xl text-ios-subtle"></i>
-                        <p class="text-xs text-ios-subtle">لا توجد مباريات مضافة في هذه الجولة.</p>
-                    </div>
-                `;
-                return;
-            }
-
-            const nowMs = Date.now();
-            const indexedFixtures = fixtures.map((match, idx) => ({
-                match,
-                originalIndex: idx,
-                lifecycle: getFixtureLifecycleStatus(match, nowMs)
-            })).filter(({ match, lifecycle }) => {
-                if (matchesUiState.statusFilter === 'upcoming') return lifecycle === 'upcoming';
-                if (matchesUiState.statusFilter === 'live') return lifecycle === 'live';
-                if (matchesUiState.statusFilter === 'finished') return lifecycle === 'finished';
-                if (matchesUiState.statusFilter === 'unpredicted') return isFixtureMissingPrediction(match);
-                return true;
-            });
-
-            if (indexedFixtures.length === 0) {
-                container.innerHTML = `
-                    <div class="rounded-2xl bg-ios-card border border-ios-border p-8 text-center space-y-3">
-                        <i class="fa-solid fa-filter-circle-xmark text-2xl text-ios-subtle"></i>
-                        <p class="text-xs text-ios-subtle">لا توجد مباريات مطابقة للفلتر المحدد.</p>
-                        <button type="button" onclick="clearMatchFilters()" class="min-h-[44px] px-4 py-2 rounded-xl bg-ios-bg border border-ios-border text-xs font-semibold text-pl-mint hover:bg-ios-cardHover transition">
-                            إظهار كل المباريات
-                        </button>
-                    </div>
-                `;
-                return;
-            }
-
-            const adminActive = isVerifiedAdmin();
-            const gwEditable = canEditPredictionsForGw(state.activeGwId);
-
-            container.innerHTML = indexedFixtures.map(({ match, originalIndex, lifecycle }) => {
-                const dt = formatArabicFixtureDateTime(match.kickoffISO);
-                const hasActual = match.actualA !== null && match.actualB !== null;
-                const liveMeta = liveMatchMeta.get(match.id);
-                const preds = match.predictions || {};
-                const predictorKeys = Object.keys(preds).filter(
-                    p => filterPredictor === 'all' || filterPredictor === p
-                );
-
-                let statusInline = `<span class="text-ios-subtle">${dt.fullBadge}</span>`;
-                if (lifecycle === 'live') {
-                    const minsLabel = liveMeta && liveMeta.minutes > 0 ? ` · ${liveMeta.minutes}'` : '';
-                    statusInline = `<span class="inline-flex items-center gap-1.5 text-pl-mint font-bold"><span class="w-1.5 h-1.5 rounded-full bg-pl-mint animate-pulse"></span><span>مباشر${minsLabel}</span></span>`;
-                } else if (lifecycle === 'finished' && hasActual) {
-                    statusInline = `<span class="text-gray-300 font-semibold">انتهت</span><span aria-hidden="true" class="mx-1 text-ios-subtle">·</span><span class="text-ios-subtle">${dt.timeShort}</span>`;
-                }
-
-                const scoreBadgeClasses = hasActual
-                    ? (lifecycle === 'live' ? 'bg-pl-mint text-ios-bg shadow-md shadow-pl-mint/20' : 'bg-ios-bg text-pl-mint border border-pl-mint/40')
-                    : 'pl-badge-gradient text-white border border-pl-magenta/40';
-                const scoreText = hasActual ? `${match.actualA} - ${match.actualB}` : 'VS';
-                const detailedScoreBoxHtml = adminActive
-                    ? `<button onclick="openResultModal('${match.id}')" title="تسجيل أو تعديل النتيجة الرسمية (للمشرف فقط)" class="min-w-[66px] sm:min-w-[76px] min-h-[46px] shrink-0 px-3.5 py-2 rounded-2xl font-extrabold text-sm sm:text-base tabular-nums transition active:scale-95 ${scoreBadgeClasses}">${scoreText}</button>`
-                    : `<div class="min-w-[66px] sm:min-w-[76px] min-h-[46px] shrink-0 px-3.5 py-2 rounded-2xl font-extrabold text-sm sm:text-base tabular-nums flex items-center justify-center ${scoreBadgeClasses}">${scoreText}</div>`;
-                const compactScoreBoxHtml = adminActive
-                    ? `<button onclick="openResultModal('${match.id}')" title="تسجيل أو تعديل النتيجة الرسمية (للمشرف فقط)" class="min-w-[56px] min-h-[44px] shrink-0 px-3 py-1.5 rounded-xl font-extrabold text-xs sm:text-sm tabular-nums transition active:scale-95 ${scoreBadgeClasses}">${scoreText}</button>`
-                    : `<div class="min-w-[56px] min-h-[44px] shrink-0 px-3 py-1.5 rounded-xl font-extrabold text-xs sm:text-sm tabular-nums flex items-center justify-center ${scoreBadgeClasses}">${scoreText}</div>`;
-
-                if (matchesUiState.compactMode) {
-                    const compactPredsHtml = predictorKeys.length === 0
-                        ? `<div class="text-[11px] text-ios-subtle pt-1 border-t border-ios-border/60">لا توجد توقعات مسجلة بعد</div>`
-                        : `<div class="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-ios-border/60">
-                            ${predictorKeys.map(pName => {
-                                const p = preds[pName];
-                                const winnerText = p.winnerLabel || computeWinnerLabel(p.scoreA, p.scoreB, match.teamA, match.teamB);
-                                let ptsTone = 'border-ios-border text-gray-200';
-                                let ptsText = '';
-                                if (hasActual) {
-                                    const pts = calculatePoints(p.scoreA, p.scoreB, match.actualA, match.actualB);
-                                    if (pts === 3) {
-                                        ptsTone = 'border-pl-mint/45 text-pl-mint';
-                                        ptsText = ' +3';
-                                    } else if (pts === 1) {
-                                        ptsTone = 'border-sky-500/45 text-sky-400';
-                                        ptsText = ' +1';
-                                    } else {
-                                        ptsTone = 'border-rose-500/30 text-rose-400';
-                                    }
-                                }
-                                const innerContent = `
-                                    <span class="font-bold text-pl-cyan">${escapeHtml(pName)}</span>
-                                    <span class="font-bold text-white">${p.scoreA}-${p.scoreB}</span>
-                                    ${renderClubNameHtml(winnerText, 'text-ios-subtle')}
-                                    ${ptsText ? `<span class="font-bold">${ptsText}</span>` : ''}
-                                `;
-                                if (gwEditable) {
-                                    return `
-                                        <button type="button" onclick="openPredictionModal('${match.id}', '${escapeJsSingleAttr(pName)}')" class="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-ios-bg hover:bg-ios-cardHover border ${ptsTone} text-[11px] tabular-nums transition active:scale-95">
-                                            ${innerContent}
-                                        </button>
-                                    `;
-                                }
-                                return `
-                                    <span class="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-ios-bg border ${ptsTone} text-[11px] tabular-nums">
-                                        ${innerContent}
-                                    </span>
-                                `;
-                            }).join('')}
-                        </div>`;
-
-                    const compactEditAction = gwEditable
-                        ? `<button onclick="openPredictionModal('${match.id}', ${filterPredictor !== 'all' ? `'${escapeJsSingleAttr(filterPredictor)}'` : 'null'})" title="إضافة أو تعديل توقع" class="min-h-[36px] min-w-[36px] px-2.5 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-pl-cyan flex items-center justify-center gap-1 shrink-0 transition active:scale-95">
-                                <i class="fa-solid fa-pen-nib text-xs"></i>
-                                <span class="text-[11px] font-semibold">توقع</span>
-                           </button>`
-                        : `<span title="انتهى الديدلاين" class="min-h-[36px] px-2 rounded-xl bg-ios-bg/60 border border-ios-border/60 text-rose-400/80 flex items-center justify-center gap-1 shrink-0 text-[10px] font-semibold">
-                                <i class="fa-solid fa-lock text-[10px]"></i>
-                                <span>مغلقة</span>
-                           </span>`;
-
-                    return `
-                        <article class="match-card rounded-2xl p-3.5 space-y-2.5">
-                            <div class="flex items-center justify-between gap-2 text-[11px] tabular-nums">
-                                <div class="flex items-center gap-1.5 min-w-0 truncate">
-                                    <span class="font-semibold text-gray-400">#${originalIndex + 1}</span>
-                                    <span aria-hidden="true" class="text-ios-subtle">·</span>
-                                    ${statusInline}
-                                </div>
-                                <div class="flex items-center gap-1.5 shrink-0">
-                                    <span class="text-ios-subtle font-medium">${predictorKeys.length} توقع</span>
-                                    <button type="button" onclick="openMatchEventsModal('${match.id}')" title="الأهداف، الصناعة، البونص و DEFCON" class="min-h-[36px] px-2.5 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-pl-mint/30 text-pl-mint flex items-center justify-center gap-1 shrink-0 transition active:scale-95">
-                                        <i class="fa-solid fa-bolt text-[11px]"></i>
-                                        <span class="text-[11px] font-semibold">التفاصيل</span>
-                                    </button>
-                                    ${compactEditAction}
+                if (fixtures.length === 0) {
+                    if (!areAllInitialSnapshotsLoaded()) {
+                        container.innerHTML = Array.from({ length: 4 }).map(() => `
+                            <div class="broadcast-card rounded-2xl p-4 space-y-3 skeleton-pulse">
+                                <div class="flex justify-between"><span class="h-3 w-10 rounded bg-ios-border"></span><span class="h-3 w-24 rounded bg-ios-border"></span></div>
+                                <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-3 py-2">
+                                    <div class="flex flex-col items-center gap-2"><span class="w-12 h-12 rounded-full bg-ios-border"></span><span class="h-3 w-16 rounded bg-ios-border"></span></div>
+                                    <span class="w-14 h-9 rounded-xl bg-ios-border"></span>
+                                    <div class="flex flex-col items-center gap-2"><span class="w-12 h-12 rounded-full bg-ios-border"></span><span class="h-3 w-16 rounded bg-ios-border"></span></div>
                                 </div>
                             </div>
-
-                            <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5 py-0.5">
-                                <div class="flex items-center justify-end gap-2 min-w-0">
-                                    ${renderClubNameHtml(match.teamA, 'text-xs sm:text-sm font-bold text-white leading-snug text-right break-words')}
-                                    ${renderTeamLogo(match.teamA, 'md', { transparent: true })}
-                                </div>
-
-                                ${compactScoreBoxHtml}
-
-                                <div class="flex items-center justify-start gap-2 min-w-0">
-                                    ${renderTeamLogo(match.teamB, 'md', { transparent: true })}
-                                    ${renderClubNameHtml(match.teamB, 'text-xs sm:text-sm font-bold text-white leading-snug text-left break-words')}
-                                </div>
-                            </div>
-
-                            ${compactPredsHtml}
-                        </article>
-                    `;
-                }
-
-                // Detailed Card Mode: Build prediction cards inside match
-                let predictionsHtml = '';
-                if (predictorKeys.length === 0) {
-                    predictionsHtml = `
-                        <div class="rounded-xl bg-ios-bg/70 border border-dashed border-ios-border py-2.5 px-3 text-center text-[11px] text-ios-subtle">
-                            لا توجد توقعات مسجلة لهذه المباراة بعد
+                        `).join('');
+                        return;
+                    }
+                    container.innerHTML = `
+                        <div class="lg:col-span-2 broadcast-card rounded-2xl p-8 text-center space-y-2">
+                            <i class="fa-regular fa-calendar-xmark text-2xl text-ios-subtle"></i>
+                            <p class="text-xs text-ios-subtle">لا توجد مباريات مضافة في هذه الجولة.</p>
                         </div>
                     `;
-                } else {
-                    predictionsHtml = predictorKeys.map(pName => {
-                        const p = preds[pName];
-                        const winnerText = p.winnerLabel || computeWinnerLabel(p.scoreA, p.scoreB, match.teamA, match.teamB);
+                    return;
+                }
 
-                        let ptsBadge = '';
-                        if (hasActual) {
-                            const pts = calculatePoints(p.scoreA, p.scoreB, match.actualA, match.actualB);
-                            if (pts === 3) {
-                                ptsBadge = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-pl-mint/20 text-pl-mint border border-pl-mint/40">+3 نقاط (دقيقة)</span>`;
-                            } else if (pts === 1) {
-                                ptsBadge = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-400 border border-sky-500/40">+1 نقطة</span>`;
-                            } else {
-                                ptsBadge = `<span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-rose-500/15 text-rose-400">0 نقطة</span>`;
-                            }
-                        }
+                const nowMs = Date.now();
+                const indexedFixtures = fixtures.map((match, idx) => ({
+                    match,
+                    originalIndex: idx,
+                    lifecycle: getFixtureLifecycleStatus(match, nowMs)
+                }));
 
-                        const clickAttrs = gwEditable
-                            ? `onclick="openPredictionModal('${match.id}', '${escapeJsSingleAttr(pName)}')" class="cursor-pointer rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-ios-border p-2.5 space-y-1.5 transition active:scale-[0.99]"`
-                            : `class="rounded-xl bg-ios-bg border border-ios-border p-2.5 space-y-1.5"`;
+                const adminActive = isVerifiedAdmin();
+                const gwEditable = canEditPredictionsForGw(state.activeGwId);
+
+                container.innerHTML = indexedFixtures.map(({ match, originalIndex, lifecycle }) => {
+                    const dt = formatArabicFixtureDateTime(match.kickoffISO);
+                    const hasActual = match.actualA !== null && match.actualB !== null;
+                    const liveMeta = liveMatchMeta.get(match.id);
+                    const preds = match.predictions || {};
+                    const predictorKeys = Object.keys(preds).filter(
+                        p => filterPredictor === 'all' || filterPredictor === p
+                    );
+                    const inlineDrawerHtml = gwEditable ? renderInlinePredictionDrawerHtml(match) : '';
+                    const isInlineOpen = inlinePredState.matchId === match.id;
+                    const liveCardCls = lifecycle === 'live' ? ' match-live' : '';
+
+                    let statusInline = `<span class="text-ios-subtle">${dt.fullBadge}</span>`;
+                    if (lifecycle === 'live') {
+                        const minsLabel = liveMeta && liveMeta.minutes > 0 ? ` · ${liveMeta.minutes}'` : '';
+                        statusInline = `<span class="inline-flex items-center gap-1.5 text-pl-mint font-bold"><span class="w-1.5 h-1.5 rounded-full bg-pl-mint animate-pulse"></span><span>مباشر${minsLabel}</span></span>`;
+                    } else if (lifecycle === 'finished' && hasActual) {
+                        statusInline = `<span class="text-gray-300 font-semibold">انتهت</span><span aria-hidden="true" class="mx-1 text-ios-subtle">·</span><span class="text-ios-subtle">${dt.timeShort}</span>`;
+                    }
+
+                    const scoreBadgeClasses = hasActual
+                        ? (lifecycle === 'live' ? 'bg-pl-mint text-ios-bg shadow-md shadow-pl-mint/25' : 'bg-ios-bg text-pl-mint border border-pl-mint/35')
+                        : 'pl-badge-gradient text-white border border-pl-magenta/40';
+                    const scoreText = hasActual ? `${match.actualA} - ${match.actualB}` : 'VS';
+                    const detailedScoreBoxHtml = adminActive
+                        ? `<button onclick="openResultModal('${match.id}')" title="تسجيل أو تعديل النتيجة الرسمية (للمشرف فقط)" class="min-w-[66px] sm:min-w-[74px] min-h-[44px] shrink-0 px-3 py-1.5 rounded-2xl font-extrabold text-sm sm:text-base tabular-nums transition active:scale-95 ${scoreBadgeClasses}">${scoreText}</button>`
+                        : `<div class="min-w-[66px] sm:min-w-[74px] min-h-[44px] shrink-0 px-3 py-1.5 rounded-2xl font-extrabold text-sm sm:text-base tabular-nums flex items-center justify-center ${scoreBadgeClasses}">${scoreText}</div>`;
+                    const compactScoreBoxHtml = adminActive
+                        ? `<button onclick="openResultModal('${match.id}')" title="تسجيل أو تعديل النتيجة الرسمية (للمشرف فقط)" class="min-w-[56px] min-h-[42px] shrink-0 px-3 py-1.5 rounded-xl font-extrabold text-xs sm:text-sm tabular-nums transition active:scale-95 ${scoreBadgeClasses}">${scoreText}</button>`
+                        : `<div class="min-w-[56px] min-h-[42px] shrink-0 px-3 py-1.5 rounded-xl font-extrabold text-xs sm:text-sm tabular-nums flex items-center justify-center ${scoreBadgeClasses}">${scoreText}</div>`;
+
+                    if (matchesUiState.compactMode) {
+                        const compactPredsHtml = predictorKeys.length === 0
+                            ? `<div class="text-[11px] text-ios-subtle pt-1.5 border-t border-ios-border/60">لا توجد توقعات مسجلة بعد</div>`
+                            : `<div class="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-ios-border/60">
+                                ${predictorKeys.map(pName => {
+                                    const p = preds[pName];
+                                    const winnerText = p.winnerLabel || computeWinnerLabel(p.scoreA, p.scoreB, match.teamA, match.teamB);
+                                    let ptsTone = 'border-ios-border text-gray-200';
+                                    let ptsText = '';
+                                    if (hasActual) {
+                                        const pts = calculatePoints(p.scoreA, p.scoreB, match.actualA, match.actualB);
+                                        if (pts === 3) {
+                                            ptsTone = 'border-pl-mint/45 text-pl-mint';
+                                            ptsText = ' +3';
+                                        } else if (pts === 1) {
+                                            ptsTone = 'border-sky-500/45 text-sky-400';
+                                            ptsText = ' +1';
+                                        } else {
+                                            ptsTone = 'border-rose-500/30 text-rose-400';
+                                        }
+                                    }
+                                    const innerContent = `
+                                        <span class="font-bold text-pl-cyan">${escapeHtml(pName)}</span>
+                                        <span class="font-bold text-white">${p.scoreA}-${p.scoreB}</span>
+                                        ${renderClubNameHtml(winnerText, 'text-ios-subtle')}
+                                        ${ptsText ? `<span class="font-bold">${ptsText}</span>` : ''}
+                                    `;
+                                    if (gwEditable) {
+                                        return `
+                                            <button type="button" onclick="toggleInlinePredictionDrawer('${match.id}', '${escapeJsSingleAttr(pName)}')" class="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-ios-bg hover:bg-ios-cardHover border ${ptsTone} text-[11px] tabular-nums transition active:scale-95">
+                                                ${innerContent}
+                                            </button>
+                                        `;
+                                    }
+                                    return `
+                                        <span class="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-ios-bg border ${ptsTone} text-[11px] tabular-nums">
+                                            ${innerContent}
+                                        </span>
+                                    `;
+                                }).join('')}
+                            </div>`;
+
+                        const compactEditAction = gwEditable
+                            ? `<button type="button" onclick="toggleInlinePredictionDrawer('${match.id}', ${filterPredictor !== 'all' ? `'${escapeJsSingleAttr(filterPredictor)}'` : 'null'})" title="إضافة أو تعديل توقع" class="min-h-[36px] min-w-[36px] px-2.5 rounded-xl ${isInlineOpen ? 'bg-pl-purple text-white border border-pl-magenta/50' : 'bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-pl-cyan'} flex items-center justify-center gap-1 shrink-0 transition active:scale-95">
+                                    <i class="fa-solid ${isInlineOpen ? 'fa-chevron-up' : 'fa-pen-nib'} text-xs"></i>
+                                    <span class="text-[11px] font-semibold">توقع</span>
+                               </button>`
+                            : `<span title="انتهى الديدلاين" class="min-h-[36px] px-2 rounded-xl bg-ios-bg/60 border border-ios-border/60 text-rose-400/80 flex items-center justify-center gap-1 shrink-0 text-[10px] font-semibold">
+                                    <i class="fa-solid fa-lock text-[10px]"></i>
+                                    <span>مغلقة</span>
+                               </span>`;
 
                         return `
-                            <div ${clickAttrs}>
-                                <div class="flex items-center justify-between gap-2">
-                                    <div class="flex items-center gap-2">
-                                        <span class="text-xs font-bold text-pl-cyan">${escapeHtml(pName)}</span>
-                                        <span class="px-2 py-0.5 rounded-lg pl-badge-gradient border border-pl-magenta/40 text-xs font-bold text-white tabular-nums">
-                                            ${p.scoreA}-${p.scoreB} ${renderClubNameHtml(winnerText)}
-                                        </span>
+                            <article class="match-card${liveCardCls} rounded-2xl p-3.5 space-y-2.5">
+                                <div class="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                                    <div class="flex items-center gap-1.5 min-w-0 truncate">
+                                        <span class="font-semibold text-gray-400">#${originalIndex + 1}</span>
+                                        <span aria-hidden="true" class="text-ios-subtle">·</span>
+                                        ${statusInline}
                                     </div>
-                                    <div class="flex items-center gap-2">
-                                        ${ptsBadge}
-                                        ${gwEditable ? '<i class="fa-solid fa-pen text-[10px] text-ios-subtle"></i>' : ''}
+                                    <div class="flex items-center gap-1.5 shrink-0">
+                                        <span class="text-ios-subtle font-medium">${predictorKeys.length} توقع</span>
+                                        <button type="button" onclick="openMatchEventsModal('${match.id}')" title="الأهداف، الصناعة، البونص و DEFCON" class="min-h-[36px] px-2.5 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-pl-mint/30 text-pl-mint flex items-center justify-center gap-1 shrink-0 transition active:scale-95">
+                                            <i class="fa-solid fa-bolt text-[11px]"></i>
+                                            <span class="text-[11px] font-semibold">التفاصيل</span>
+                                        </button>
+                                        ${compactEditAction}
                                     </div>
                                 </div>
-                                ${p.note ? `
-                                    <div class="text-[11px] text-emerald-300/95 bg-emerald-950/35 border border-emerald-800/30 rounded-lg px-2.5 py-1.5 whitespace-pre-line leading-relaxed">
-                                        ${escapeHtml(p.note)}
+
+                                <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5 py-0.5">
+                                    <div class="flex items-center justify-end gap-2 min-w-0">
+                                        ${renderClubNameHtml(match.teamA, 'text-xs sm:text-sm font-bold text-white leading-snug text-right break-words')}
+                                        <span class="crest-spotlight shrink-0">${renderTeamLogo(match.teamA, 'md', { transparent: true })}</span>
                                     </div>
-                                ` : ''}
+
+                                    ${compactScoreBoxHtml}
+
+                                    <div class="flex items-center justify-start gap-2 min-w-0">
+                                        <span class="crest-spotlight shrink-0">${renderTeamLogo(match.teamB, 'md', { transparent: true })}</span>
+                                        ${renderClubNameHtml(match.teamB, 'text-xs sm:text-sm font-bold text-white leading-snug text-left break-words')}
+                                    </div>
+                                </div>
+
+                                ${compactPredsHtml}
+                                ${inlineDrawerHtml}
+                            </article>
+                        `;
+                    }
+
+                    // Detailed Broadcast Card Mode: Clean hairline prediction rows
+                    let predictionsHtml = '';
+                    if (predictorKeys.length === 0) {
+                        predictionsHtml = `
+                            <div class="rounded-xl bg-ios-bg/60 border border-dashed border-ios-border/80 py-2.5 px-3 text-center text-[11px] text-ios-subtle">
+                                لا توجد توقعات مسجلة لهذه المباراة بعد
                             </div>
                         `;
-                    }).join('');
-                }
+                    } else {
+                        predictionsHtml = `
+                            <div class="rounded-xl bg-ios-bg/70 border border-ios-border/80 divide-y divide-ios-border/60 overflow-hidden">
+                                ${predictorKeys.map(pName => {
+                                    const p = preds[pName];
+                                    const winnerText = p.winnerLabel || computeWinnerLabel(p.scoreA, p.scoreB, match.teamA, match.teamB);
 
-                const detailedPredCta = gwEditable
-                    ? `<button onclick="openPredictionModal('${match.id}', null)" class="min-h-[44px] px-1 text-pl-cyan hover:underline font-semibold flex items-center gap-1.5 whitespace-nowrap">
-                            <i class="fa-solid fa-plus-circle"></i>
-                            <span>إضافة / تعديل توقع</span>
-                       </button>`
-                    : `<span class="min-h-[44px] px-1 text-rose-400/90 font-semibold flex items-center gap-1.5 whitespace-nowrap">
-                            <i class="fa-solid fa-lock text-[10px]"></i>
-                            <span>مغلقة بعد الديدلاين</span>
-                       </span>`;
+                                    let ptsLabel = '';
+                                    if (hasActual) {
+                                        const pts = calculatePoints(p.scoreA, p.scoreB, match.actualA, match.actualB);
+                                        if (pts === 3) {
+                                            ptsLabel = `<span class="text-[10.5px] font-extrabold text-pl-mint">+3 دقيقة</span>`;
+                                        } else if (pts === 1) {
+                                            ptsLabel = `<span class="text-[10.5px] font-bold text-sky-400">+1</span>`;
+                                        } else {
+                                            ptsLabel = `<span class="text-[10.5px] font-medium text-rose-400/90">0</span>`;
+                                        }
+                                    }
 
-                const detailedAdminResultCta = adminActive
-                    ? `<button onclick="openResultModal('${match.id}')" class="min-h-[44px] px-1 text-ios-subtle hover:text-pl-mint flex items-center gap-1.5 whitespace-nowrap transition">
-                            <i class="fa-solid fa-flag-checkered"></i>
-                            <span>${hasActual ? 'تعديل النتيجة النهائية' : 'إدخال النتيجة النهائية'}</span>
-                       </button>`
-                    : '';
+                                    const clickAttrs = gwEditable
+                                        ? `onclick="toggleInlinePredictionDrawer('${match.id}', '${escapeJsSingleAttr(pName)}')" class="cursor-pointer hover:bg-ios-cardHover/60 px-3 py-2 space-y-1 transition active:bg-ios-cardHover"`
+                                        : `class="px-3 py-2 space-y-1"`;
 
-                return `
-                    <article class="match-card rounded-2xl p-3.5 sm:p-4 space-y-3">
-                        <!-- Top Meta: Match Order & Kickoff Date/Time / Live State -->
-                        <div class="flex items-center justify-between text-[11px] text-ios-subtle border-b border-ios-border/80 pb-2 tabular-nums">
-                            <span class="font-semibold text-gray-400">#${originalIndex + 1}</span>
-                            <div class="flex items-center gap-1.5">
-                                <i class="fa-regular fa-calendar text-pl-mint"></i>
-                                ${statusInline}
+                                    return `
+                                        <div ${clickAttrs}>
+                                            <div class="flex items-center justify-between gap-2">
+                                                <div class="flex items-center gap-2 min-w-0">
+                                                    <span class="text-xs font-bold text-pl-cyan shrink-0">${escapeHtml(pName)}</span>
+                                                    <span class="px-2 py-0.5 rounded-md bg-pl-purple/45 border border-pl-magenta/30 text-xs font-extrabold text-white tabular-nums">
+                                                        ${p.scoreA}-${p.scoreB}
+                                                    </span>
+                                                    <span class="text-[11px] font-medium text-gray-300 truncate">${renderClubNameHtml(winnerText)}</span>
+                                                </div>
+                                                <div class="flex items-center gap-2 shrink-0 tabular-nums">
+                                                    ${ptsLabel}
+                                                    ${gwEditable ? '<i class="fa-solid fa-pen text-[10px] text-ios-subtle"></i>' : ''}
+                                                </div>
+                                            </div>
+                                            ${p.note ? `
+                                                <div class="text-[11px] text-emerald-300/95 bg-emerald-950/35 border border-emerald-800/30 rounded-lg px-2.5 py-1 whitespace-pre-line leading-relaxed">
+                                                    ${escapeHtml(p.note)}
+                                                </div>
+                                            ` : ''}
+                                        </div>
+                                    `;
+                                }).join('')}
                             </div>
-                        </div>
+                        `;
+                    }
 
-                        <!-- Teams & Scoreline Centerpiece -->
-                        <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5 sm:gap-4 py-2">
-                            <div class="flex flex-col items-center justify-center text-center gap-2 min-w-0">
-                                ${renderTeamLogo(match.teamA, 'lg', { transparent: true })}
-                                ${renderClubNameHtml(match.teamA, 'text-sm sm:text-base font-bold text-white leading-snug text-center w-full break-words')}
+                    const detailedPredCta = gwEditable
+                        ? `<button type="button" onclick="toggleInlinePredictionDrawer('${match.id}', null)" class="min-h-[44px] px-2.5 rounded-xl ${isInlineOpen ? 'bg-pl-purple/50 text-white border border-pl-magenta/40' : 'text-pl-cyan hover:bg-ios-bg'} font-semibold flex items-center gap-1.5 whitespace-nowrap transition">
+                                <i class="fa-solid ${isInlineOpen ? 'fa-chevron-up' : 'fa-plus-circle'}"></i>
+                                <span>${isInlineOpen ? 'إخفاء التوقع' : 'توقع الآن'}</span>
+                           </button>`
+                        : `<span class="min-h-[44px] px-1 text-rose-400/90 font-semibold flex items-center gap-1.5 whitespace-nowrap">
+                                <i class="fa-solid fa-lock text-[10px]"></i>
+                                <span>مغلقة بعد الديدلاين</span>
+                           </span>`;
+
+                    const detailedAdminResultCta = adminActive
+                        ? `<button onclick="openResultModal('${match.id}')" class="min-h-[44px] px-1 text-ios-subtle hover:text-pl-mint flex items-center gap-1.5 whitespace-nowrap transition">
+                                <i class="fa-solid fa-flag-checkered"></i>
+                                <span>${hasActual ? 'تعديل النتيجة' : 'النتيجة'}</span>
+                           </button>`
+                        : '';
+
+                    return `
+                        <article class="match-card${liveCardCls} rounded-2xl p-3.5 sm:p-4 space-y-3">
+                            <!-- Top Meta: Match Order & Kickoff Date/Time / Live State -->
+                            <div class="flex items-center justify-between text-[11px] text-ios-subtle border-b border-ios-border/70 pb-2 tabular-nums">
+                                <span class="font-semibold text-gray-400">#${originalIndex + 1}</span>
+                                <div class="flex items-center gap-1.5">
+                                    ${lifecycle === 'live' ? '' : '<i class="fa-regular fa-calendar text-pl-mint"></i>'}
+                                    ${statusInline}
+                                </div>
                             </div>
 
-                            ${detailedScoreBoxHtml}
+                            <!-- Teams & Studio Scorebug Centerpiece -->
+                            <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5 sm:gap-4 py-1.5">
+                                <div class="flex flex-col items-center justify-center text-center gap-1.5 min-w-0">
+                                    <span class="crest-spotlight">${renderTeamLogo(match.teamA, 'lg', { transparent: true })}</span>
+                                    ${renderClubNameHtml(match.teamA, 'text-xs sm:text-sm font-bold text-white leading-snug text-center w-full break-words')}
+                                </div>
 
-                            <div class="flex flex-col items-center justify-center text-center gap-2 min-w-0">
-                                ${renderTeamLogo(match.teamB, 'lg', { transparent: true })}
-                                ${renderClubNameHtml(match.teamB, 'text-sm sm:text-base font-bold text-white leading-snug text-center w-full break-words')}
+                                ${detailedScoreBoxHtml}
+
+                                <div class="flex flex-col items-center justify-center text-center gap-1.5 min-w-0">
+                                    <span class="crest-spotlight">${renderTeamLogo(match.teamB, 'lg', { transparent: true })}</span>
+                                    ${renderClubNameHtml(match.teamB, 'text-xs sm:text-sm font-bold text-white leading-snug text-center w-full break-words')}
+                                </div>
                             </div>
-                        </div>
 
-                        <!-- Predictions List -->
-                        <div class="space-y-2">
-                            ${predictionsHtml}
-                        </div>
-
-                        <!-- Bottom Quick Actions -->
-                        <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-ios-border/70 text-[11px]">
-                            ${detailedPredCta}
-                            <div class="flex items-center gap-2">
-                                <button type="button" onclick="openMatchEventsModal('${match.id}')" class="min-h-[40px] px-3 py-1.5 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-pl-mint/30 text-pl-mint font-semibold flex items-center gap-1.5 whitespace-nowrap transition active:scale-95">
-                                    <i class="fa-solid fa-bolt text-xs"></i>
-                                    <span>الأهداف والبونص و DEFCON</span>
-                                </button>
-                                ${detailedAdminResultCta}
+                            <!-- Predictions List -->
+                            <div class="space-y-2">
+                                ${predictionsHtml}
                             </div>
-                        </div>
-                    </article>
-                `;
-            }).join('');
+
+                            ${inlineDrawerHtml}
+
+                            <!-- Bottom Quick Actions -->
+                            <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-ios-border/60 text-[11px]">
+                                ${detailedPredCta}
+                                <div class="flex items-center gap-2">
+                                    <button type="button" onclick="openMatchEventsModal('${match.id}')" class="min-h-[40px] px-3 py-1.5 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-pl-mint/30 text-pl-mint font-semibold flex items-center gap-1.5 whitespace-nowrap transition active:scale-95">
+                                        <i class="fa-solid fa-bolt text-xs"></i>
+                                        <span>الأهداف و DEFCON</span>
+                                    </button>
+                                    ${detailedAdminResultCta}
+                                </div>
+                            </div>
+                        </article>
+                    `;
+                }).join('');
             });
         }
 
@@ -3303,6 +3648,115 @@
             }
         }
 
+        async function persistPredictionMutation({ matchId, predictor, addedNewPredictor = false, scoreA, scoreB, note }) {
+            const fixtures = state.fixturesByGw[state.activeGwId] || [];
+            const match = fixtures.find(m => m.id === matchId);
+            if (!match) return false;
+
+            const cleanScoreA = Math.max(0, Math.min(20, parseInt(scoreA, 10) || 0));
+            const cleanScoreB = Math.max(0, Math.min(20, parseInt(scoreB, 10) || 0));
+            const cleanNote = String(note || '').trim().slice(0, 500);
+            const winnerLabel = computeWinnerLabel(cleanScoreA, cleanScoreB, match.teamA, match.teamB).slice(0, 60);
+            const predId = makePredictionDocId(match.id, predictor);
+            const predPath = `leagues/${LEAGUE_ID}/predictions/${predId}`;
+            const predRef = doc(db, 'leagues', LEAGUE_ID, 'predictions', predId);
+            const actorUid = getActorUid();
+
+            try {
+                if (addedNewPredictor) {
+                    await updateDoc(doc(db, 'leagues', LEAGUE_ID), {
+                        predictors: [...state.predictors, predictor],
+                        updatedAt: serverTimestamp()
+                    });
+                }
+
+                if (cloudPredictions.has(predId)) {
+                    await updateDoc(predRef, {
+                        scoreA: cleanScoreA,
+                        scoreB: cleanScoreB,
+                        winnerLabel,
+                        note: cleanNote,
+                        authorUid: actorUid,
+                        updatedAt: serverTimestamp()
+                    });
+                } else {
+                    await setDoc(predRef, {
+                        gwId: state.activeGwId,
+                        fixtureId: match.id,
+                        predictorName: predictor,
+                        scoreA: cleanScoreA,
+                        scoreB: cleanScoreB,
+                        winnerLabel,
+                        note: cleanNote,
+                        isPublicLeague: true,
+                        authorUid: actorUid,
+                        createdAt: serverTimestamp(),
+                        updatedAt: serverTimestamp()
+                    });
+                }
+                if (!pinnedPredictor && state.predictors.includes(predictor)) {
+                    savePinnedPredictor(predictor, { silent: true });
+                }
+                return true;
+            } catch (err) {
+                showFriendlyFirestoreWriteFailure(err, 'تعذر حفظ التوقع في السحابة، حاول مرة أخرى');
+                handleFirestoreError(err, cloudPredictions.has(predId) ? OperationType.UPDATE : OperationType.CREATE, predPath);
+                return false;
+            }
+        }
+
+        async function saveInlinePrediction(matchId) {
+            if (!canEditPredictionsForGw(state.activeGwId)) {
+                inlinePredState.matchId = null;
+                renderFixturesList();
+                showToast('انتهى الديدلاين — التعديل متاح للمشرف فقط');
+                return;
+            }
+            if (!(await ensureCloudReadyForWrite())) return;
+            const predictor = (inlinePredState.predictor || getResolvedPreferredPredictor() || '').trim().slice(0, 60);
+            if (!predictor) {
+                showToast('يرجى اختيار اسم المتوقع');
+                return;
+            }
+            inlinePredState.saving = true;
+            renderFixturesList();
+            const ok = await persistPredictionMutation({
+                matchId,
+                predictor,
+                addedNewPredictor: false,
+                scoreA: inlinePredState.scoreA,
+                scoreB: inlinePredState.scoreB,
+                note: inlinePredState.note
+            }).finally(() => {
+                inlinePredState.saving = false;
+            });
+            if (ok) {
+                inlinePredState.matchId = null;
+                renderMatchToolbarAndFilters();
+                renderFixturesList();
+                showToast(`تم حفظ توقع ${predictor}`);
+            }
+        }
+
+        async function deleteInlinePrediction(matchId, predictor) {
+            if (!isVerifiedAdmin()) {
+                showToast('حذف التوقعات متاح للمشرف فقط');
+                return;
+            }
+            if (!(await ensureCloudReadyForWrite())) return;
+            const predId = makePredictionDocId(matchId, predictor);
+            const predPath = `leagues/${LEAGUE_ID}/predictions/${predId}`;
+            try {
+                await deleteDoc(doc(db, 'leagues', LEAGUE_ID, 'predictions', predId));
+                inlinePredState.matchId = null;
+                renderMatchToolbarAndFilters();
+                renderFixturesList();
+                showToast(`تم حذف توقع ${predictor}`);
+            } catch (err) {
+                handleFirestoreError(err, OperationType.DELETE, predPath);
+            }
+        }
+
         async function savePredictionForm(e) {
             e.preventDefault();
             if (!canEditPredictionsForGw(state.activeGwId)) {
@@ -3333,58 +3787,17 @@
                 predictor = predictor.trim().slice(0, 60);
             }
 
-            const scoreA = Math.max(0, Math.min(20, parseInt(document.getElementById('form-score-a').value, 10) || 0));
-            const scoreB = Math.max(0, Math.min(20, parseInt(document.getElementById('form-score-b').value, 10) || 0));
-            const note = document.getElementById('form-pred-note').value.trim().slice(0, 500);
-
-            const fixtures = state.fixturesByGw[state.activeGwId] || [];
-            const match = fixtures.find(m => m.id === matchId);
-            if (!match) return;
-
-            const winnerLabel = computeWinnerLabel(scoreA, scoreB, match.teamA, match.teamB).slice(0, 60);
-            const predId = makePredictionDocId(match.id, predictor);
-            const predPath = `leagues/${LEAGUE_ID}/predictions/${predId}`;
-            const predRef = doc(db, 'leagues', LEAGUE_ID, 'predictions', predId);
-            const actorUid = getActorUid();
-
-            try {
-                if (addedNewPredictor) {
-                    await updateDoc(doc(db, 'leagues', LEAGUE_ID), {
-                        predictors: [...state.predictors, predictor],
-                        updatedAt: serverTimestamp()
-                    });
-                }
-
-                if (cloudPredictions.has(predId)) {
-                    await updateDoc(predRef, {
-                        scoreA,
-                        scoreB,
-                        winnerLabel,
-                        note,
-                        authorUid: actorUid,
-                        updatedAt: serverTimestamp()
-                    });
-                } else {
-                    await setDoc(predRef, {
-                        gwId: state.activeGwId,
-                        fixtureId: match.id,
-                        predictorName: predictor,
-                        scoreA,
-                        scoreB,
-                        winnerLabel,
-                        note,
-                        isPublicLeague: true,
-                        authorUid: actorUid,
-                        createdAt: serverTimestamp(),
-                        updatedAt: serverTimestamp()
-                    });
-                }
-
+            const ok = await persistPredictionMutation({
+                matchId,
+                predictor,
+                addedNewPredictor,
+                scoreA: document.getElementById('form-score-a').value,
+                scoreB: document.getElementById('form-score-b').value,
+                note: document.getElementById('form-pred-note').value
+            });
+            if (ok) {
                 closeModal('modal-prediction');
                 showToast(`تم حفظ توقع ${predictor}`);
-            } catch (err) {
-                showFriendlyFirestoreWriteFailure(err, 'تعذر حفظ التوقع في السحابة، حاول مرة أخرى');
-                handleFirestoreError(err, cloudPredictions.has(predId) ? OperationType.UPDATE : OperationType.CREATE, predPath);
             }
         }
 
@@ -3573,36 +3986,86 @@
                 return;
             }
 
-            container.innerHTML = ranked.map((row, idx) => {
-                const isFirst = idx === 0 && row.points > 0;
+            const renderStandingsCard = (row, idx, isPodium = false) => {
+                const hasPts = row.points > 0;
+                const isFirst = idx === 0 && hasPts;
+                const isSecond = idx === 1 && hasPts;
+                const isThird = idx === 2 && hasPts;
+
+                const cardSurface = isFirst
+                    ? 'bg-gradient-to-br from-amber-500/15 via-pl-purple/35 to-ios-bg border-amber-400/50 shadow-lg shadow-amber-500/10'
+                    : (isSecond
+                        ? 'bg-gradient-to-br from-pl-cyan/12 to-ios-bg border-pl-cyan/40'
+                        : (isThird
+                            ? 'bg-gradient-to-br from-pl-magenta/12 to-ios-bg border-pl-magenta/35'
+                            : 'bg-ios-bg border-ios-border'));
+
+                const rankBadgeClass = isFirst
+                    ? 'bg-amber-400 text-ios-bg shadow-md shadow-amber-400/30'
+                    : (isSecond
+                        ? 'bg-pl-cyan text-ios-bg shadow-sm shadow-pl-cyan/25'
+                        : (isThird
+                            ? 'bg-pl-magenta text-white shadow-sm shadow-pl-magenta/25'
+                            : 'bg-ios-card border border-ios-border text-gray-300'));
+
+                const rankIcon = isFirst
+                    ? '<i class="fa-solid fa-crown"></i>'
+                    : (isSecond || isThird ? `<i class="fa-solid fa-medal"></i>` : `${idx + 1}`);
+
                 return `
-                    <div class="flex items-center justify-between gap-2 p-3 rounded-2xl border ${
-                        isFirst ? 'bg-pl-purple/30 border-pl-mint/40' : 'bg-ios-bg border-ios-border'
-                    }">
-                        <div class="flex items-center gap-3 min-w-0">
-                            <div class="w-8 h-8 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 ${
-                                isFirst ? 'bg-pl-mint text-ios-bg' : 'bg-ios-card border border-ios-border text-gray-300'
-                            }">
-                                ${isFirst ? '<i class="fa-solid fa-crown"></i>' : (idx + 1)}
-                            </div>
-                            <div class="min-w-0">
-                                <div class="text-sm font-bold text-white truncate">${escapeHtml(row.name)}</div>
-                                <div class="text-[11px] text-ios-subtle flex flex-wrap items-center gap-x-1.5 tabular-nums">
-                                    <span>دقيقة: <span class="text-pl-mint font-semibold">${row.exact}</span></span>
-                                    <span>•</span>
-                                    <span>نتيجة: <span class="text-sky-400 font-semibold">${row.outcome}</span></span>
-                                    <span>•</span>
-                                    <span>نقاط التشكيلات: <span class="text-pl-cyan font-bold">${row.fantasyPoints}</span></span>
+                    <div class="p-3.5 rounded-2xl border ${cardSurface} space-y-2.5 ${isPodium && isFirst ? 'md:order-2' : (isPodium && isSecond ? 'md:order-1' : (isPodium && isThird ? 'md:order-3' : ''))}">
+                        <div class="flex items-center justify-between gap-2.5">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                <div class="w-9 h-9 rounded-xl flex items-center justify-center font-extrabold text-xs shrink-0 tabular-nums ${rankBadgeClass}">
+                                    ${rankIcon}
+                                </div>
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-1.5">
+                                        <span class="text-sm font-extrabold text-white truncate">${escapeHtml(row.name)}</span>
+                                        ${pinnedPredictor === row.name ? '<span class="text-[10px] text-pl-mint font-bold">(أنت)</span>' : ''}
+                                    </div>
+                                    <div class="text-[10.5px] text-ios-subtle tabular-nums mt-0.5">
+                                        دقيقة <strong class="text-pl-mint">${row.exact}</strong> · نتيجة <strong class="text-sky-400">${row.outcome}</strong>
+                                    </div>
                                 </div>
                             </div>
+                            <div class="text-left shrink-0">
+                                <div class="text-lg font-extrabold ${isFirst ? 'text-amber-300' : 'text-pl-mint'} leading-none tabular-nums">${row.points}</div>
+                                <div class="text-[10px] text-ios-subtle mt-1">pts توقع</div>
+                            </div>
                         </div>
-                        <div class="text-left shrink-0">
-                            <div class="text-lg font-extrabold text-pl-mint leading-none tabular-nums">${row.points}</div>
-                            <div class="text-[10px] text-ios-subtle mt-1">نقطة</div>
+                        <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px] tabular-nums">
+                            <span class="text-ios-subtle flex items-center gap-1.5">
+                                <i class="fa-solid fa-shirt text-pl-cyan text-[10px]"></i>
+                                <span>فانتازي Overall</span>
+                            </span>
+                            <span class="font-extrabold text-pl-cyan">${row.fantasyPoints} pts</span>
                         </div>
                     </div>
                 `;
-            }).join('');
+            };
+
+            const hasActiveScoring = ranked.some(r => r.points > 0);
+            if (hasActiveScoring && ranked.length >= 3) {
+                const top3 = ranked.slice(0, 3);
+                const rest = ranked.slice(3);
+                container.innerHTML = `
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                        ${top3.map((row, idx) => renderStandingsCard(row, idx, true)).join('')}
+                    </div>
+                    ${rest.length > 0 ? `
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+                            ${rest.map((row, idx) => renderStandingsCard(row, idx + 3, false)).join('')}
+                        </div>
+                    ` : ''}
+                `;
+            } else {
+                container.innerHTML = `
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        ${ranked.map((row, idx) => renderStandingsCard(row, idx, false)).join('')}
+                    </div>
+                `;
+            }
             });
         }
 
@@ -4065,6 +4528,7 @@
             }
             if (forceRefresh) {
                 params.set('refresh', '1');
+                params.set('_', String(Date.now()));
             }
             params.set('compact', '1');
             const localQs = params.toString() ? `?${params.toString()}` : '';
@@ -4085,30 +4549,32 @@
                 if (cacheId) fplCacheMeta.set(cacheId, { source, syncedAtMs });
             };
 
-            // Tier 1: Same-origin Node /api/fpl/* proxy (always bypass browser HTTP cache)
-            try {
-                const data = await fetchJsonWithTimeout(localUrl, 12000, { cache: 'no-store' });
-                if (!isValidPlApiShape(kind, data)) throw new Error('Invalid local FPL payload');
-                const syncedAtMs = Date.now();
-                recordMeta('live', syncedAtMs);
-                if (isVerifiedAdmin() && !firestoreQuotaExhausted && forceRefresh) {
-                    saveFplCacheToFirestore(kind, eventNum, data, { force: false });
+            // Tier 1: Same-origin Node /api/fpl/* proxy (bypass browser HTTP cache + 1 fast retry)
+            for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                    const data = await fetchJsonWithTimeout(localUrl, 12000, { cache: 'no-store', credentials: 'same-origin' });
+                    if (!isValidPlApiShape(kind, data)) throw new Error('Invalid local FPL payload');
+                    const syncedAtMs = Date.now();
+                    recordMeta('live', syncedAtMs);
+                    if (isVerifiedAdmin() && !firestoreQuotaExhausted && forceRefresh) {
+                        saveFplCacheToFirestore(kind, eventNum, data, { force: false });
+                    }
+                    return { data, source: 'live', syncedAtMs };
+                } catch {
+                    if (attempt === 0) {
+                        await new Promise(r => setTimeout(r, 350));
+                    }
                 }
-                return { data, source: 'live', syncedAtMs };
-            } catch (localErr) {
-                // Continue to Tier 2
             }
 
-            // Tier 2: Parallel CORS proxy pool (if same-origin proxy unavailable)
+            // Tier 2: Fast CORS proxy fallback if same-origin proxy is unavailable
             const proxyConfigs = [
-                { url: `https://corsproxy.io/?url=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
                 { url: `https://api.allorigins.win/raw?url=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
-                { url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
-                { url: `https://api.allorigins.win/get?url=${encodeURIComponent(upstreamUrl)}`, wrapped: true }
+                { url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(upstreamUrl)}`, wrapped: false }
             ];
             try {
                 const data = await Promise.any(proxyConfigs.map(async (proxy) => {
-                    const resJson = await fetchJsonWithTimeout(proxy.url, 9000, { cache: 'no-store' });
+                    const resJson = await fetchJsonWithTimeout(proxy.url, 4500, { cache: 'no-store' });
                     const parsed = proxy.wrapped ? JSON.parse(resJson?.contents || 'null') : resJson;
                     if (!isValidPlApiShape(kind, parsed)) throw new Error('Invalid proxy FPL payload');
                     return parsed;
@@ -4119,7 +4585,7 @@
                     saveFplCacheToFirestore(kind, eventNum, data, { force: false });
                 }
                 return { data, source: 'live', syncedAtMs };
-            } catch (proxyErr) {
+            } catch {
                 // Fall through fast to Tier 3 Shared Firestore Live Cache
             }
 
@@ -4401,7 +4867,7 @@
                 }
                 mergePlSeasonDataIntoState(cachedPlSeasonData);
                 maybeTriggerAdminSeasonSync();
-                await ensureFantasyLiveForSubmittedGws();
+                await ensureFantasyLiveForSubmittedGws({ forceRefresh });
                 renderLeaderboard();
                 renderFantasyTab();
                 maybeSyncAdminFantasyLockedPoints();
@@ -5367,6 +5833,20 @@
             if (el) el.classList.add('hidden');
         }
 
+        if (typeof document !== 'undefined') {
+            document.addEventListener('click', (e) => {
+                const target = e.target;
+                if (target && target.id && target.id.startsWith('modal-') && !target.classList.contains('hidden')) {
+                    closeModal(target.id);
+                }
+            });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    document.querySelectorAll('[id^="modal-"]:not(.hidden)').forEach((el) => closeModal(el.id));
+                }
+            });
+        }
+
         function openConfirmDialog(title, body, onConfirm) {
             const titleEl = document.getElementById('confirm-modal-title');
             const bodyEl = document.getElementById('confirm-modal-body');
@@ -5689,7 +6169,7 @@
 
         function renderStatsEmptyState() {
             return `
-                <div class="rounded-2xl bg-ios-card border border-ios-border p-8 text-center space-y-3">
+                <div class="lg:col-span-2 broadcast-card rounded-2xl p-8 text-center space-y-3">
                     <i class="fa-solid fa-magnifying-glass text-2xl text-ios-subtle"></i>
                     <p class="text-xs text-ios-subtle">لا توجد إحصائيات مطابقة للبحث أو الفلتر المحدد.</p>
                     <button type="button" onclick="clearStatsFilters()" class="min-h-[44px] px-4 py-2 rounded-xl bg-ios-bg border border-ios-border text-xs font-semibold text-pl-mint hover:bg-ios-cardHover transition">
@@ -5724,7 +6204,7 @@
                 const deltaIcon = isOver ? 'fa-arrow-trend-up' : 'fa-bullseye';
 
                 return `
-                    <article class="rounded-2xl bg-ios-card border border-ios-border p-3.5 space-y-2.5">
+                    <article class="broadcast-card rounded-2xl p-3.5 space-y-2.5">
                         <div class="flex items-start justify-between gap-2">
                             <div class="min-w-0">
                                 <div class="flex items-center gap-2">
@@ -5739,7 +6219,7 @@
                                     <span aria-hidden="true">·</span>
                                     <span>£${p.price.toFixed(1)}m</span>
                                     <span aria-hidden="true">·</span>
-                                    <span class="text-white font-semibold">${p.points} نقطة</span>
+                                    <span class="text-white font-semibold">${p.points} pts</span>
                                 </div>
                             </div>
 
@@ -5794,7 +6274,7 @@
                                 <span aria-hidden="true"> · </span>
                                 <span>£${p.price.toFixed(1)}m</span>
                                 <span aria-hidden="true"> · </span>
-                                <span class="text-white font-semibold">${p.points} نقطة</span>
+                                <span class="text-white font-semibold">${p.points} pts</span>
                             </div>
                         </div>
                         <div class="flex items-center gap-2 shrink-0">
@@ -5824,7 +6304,7 @@
                                 <span aria-hidden="true"> · </span>
                                 <span>£${p.price.toFixed(1)}m</span>
                                 <span aria-hidden="true"> · </span>
-                                <span class="text-white font-semibold">${p.points} نقطة</span>
+                                <span class="text-white font-semibold">${p.points} pts</span>
                             </div>
                         </div>
                         <div class="flex items-center gap-2 shrink-0">
@@ -5842,14 +6322,14 @@
             `).join('');
 
             return `
-                <div class="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-1">
+                <div class="broadcast-card rounded-2xl p-4 space-y-1">
                     <div class="flex items-center justify-between border-b border-ios-border pb-2.5">
                         <h3 class="text-sm font-bold text-white">الهدافون (Top Scorers)</h3>
                         <span class="text-[11px] text-ios-subtle">الأهداف مقابل xG</span>
                     </div>
                     <div class="divide-y divide-ios-border/80">${scorersHtml}</div>
                 </div>
-                <div class="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-1">
+                <div class="broadcast-card rounded-2xl p-4 space-y-1">
                     <div class="flex items-center justify-between border-b border-ios-border pb-2.5">
                         <h3 class="text-sm font-bold text-white">صناع اللعب (Top Playmakers)</h3>
                         <span class="text-[11px] text-ios-subtle">الصناعة مقابل xA</span>
@@ -5886,7 +6366,7 @@
             return sorted.map((t, idx) => {
                 const isDef = statsUiState.teamMode === 'defense';
                 return `
-                    <article class="rounded-2xl bg-ios-card border border-ios-border p-3.5 space-y-2.5">
+                    <article class="broadcast-card rounded-2xl p-3.5 space-y-2.5">
                         <div class="flex items-center justify-between gap-2">
                             <div class="flex items-center gap-2.5 min-w-0">
                                 <span class="text-xs font-bold text-ios-subtle tabular-nums">${idx + 1}.</span>
@@ -5935,7 +6415,7 @@
             const maxCs = Math.max(...filtered.map(p => p.cleanSheets), 1);
 
             return filtered.map((p, idx) => `
-                <article class="rounded-2xl bg-ios-card border border-ios-border p-3.5 space-y-2.5">
+                <article class="broadcast-card rounded-2xl p-3.5 space-y-2.5">
                     <div class="flex items-center justify-between gap-2">
                         <div class="min-w-0">
                             <div class="flex items-center gap-2">
@@ -6314,6 +6794,7 @@
             selectedPredictor: null,
             draftsByKey: {}, // `${gwId}__${predictorName}` -> { slots: [15], captainId, viceCaptainId }
             swapSourceIdx: null,
+            selectedSlotIdx: null,
             adminEditingSquadId: null,
             pickerSlotIdx: null,
             pickerSearch: '',
@@ -6548,7 +7029,7 @@
             return null;
         }
 
-        async function ensureFantasyLiveForSubmittedGws() {
+        async function ensureFantasyLiveForSubmittedGws({ forceRefresh = false } = {}) {
             const gwNums = new Set();
             cloudFantasySquads.forEach(sq => {
                 const n = getGwNumberFromId(sq.gwId);
@@ -6557,9 +7038,9 @@
             const activeNum = getGwNumberFromId(state.activeGwId);
             if (activeNum) gwNums.add(activeNum);
             if (!fplCatalog.isLoaded) {
-                await ensureFantasyCatalogAndLive(activeNum);
+                await ensureFantasyCatalogAndLive(activeNum, { forceRefresh });
             }
-            await Promise.all([...gwNums].map(n => ensureFantasyLiveForGw(n)));
+            await Promise.all([...gwNums].map(n => ensureFantasyLiveForGw(n, { forceRefresh })));
         }
 
         async function syncActiveFantasyLivePoints({ manual = false, targetGwId = null } = {}) {
@@ -6965,6 +7446,7 @@
         function setFantasyPredictor(name) {
             fantasyUiState.selectedPredictor = name;
             fantasyUiState.swapSourceIdx = null;
+            fantasyUiState.selectedSlotIdx = null;
             fantasyUiState.adminEditingSquadId = null;
             renderFantasyTab();
         }
@@ -6986,7 +7468,9 @@
             const gwNum = getGwNumberFromId(gwId) || 1;
             const predictors = state.predictors || [];
             if (!fantasyUiState.selectedPredictor || !predictors.includes(fantasyUiState.selectedPredictor)) {
-                fantasyUiState.selectedPredictor = predictors[0] || 'عيلان';
+                fantasyUiState.selectedPredictor = (pinnedPredictor && predictors.includes(pinnedPredictor))
+                    ? pinnedPredictor
+                    : (predictors[0] || 'عيلان');
             }
             const activePredictor = fantasyUiState.selectedPredictor;
             const squadId = makeFantasySquadDocId(gwId, activePredictor);
@@ -7164,19 +7648,19 @@
                 const isLiveMatch = p.matchState === 'live';
                 const isFinishedMatch = p.matchState === 'finished';
                 const footerCardClass = isLiveMatch
-                    ? 'w-full bg-rose-600 text-white fpl-live-card px-1 py-1 text-center leading-tight mt-0.5 space-y-0.5'
-                    : 'w-full bg-white text-slate-900 px-1 py-1 text-center leading-tight mt-0.5 space-y-0.5';
+                    ? 'w-full bg-rose-600 text-white fpl-live-card px-0.5 sm:px-1 py-0.5 sm:py-1 text-center leading-tight mt-0.5 space-y-0.5'
+                    : 'w-full bg-white text-slate-900 px-0.5 sm:px-1 py-0.5 sm:py-1 text-center leading-tight mt-0.5 space-y-0.5';
                 const nameClass = isLiveMatch
-                    ? 'text-[10px] sm:text-[11px] font-bold text-white truncate'
-                    : 'text-[10px] sm:text-[11px] font-bold truncate';
+                    ? 'text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-bold text-white truncate'
+                    : 'text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-bold truncate';
                 const pointsLineHtml = isLiveMatch
-                    ? `<div class="text-[10px] sm:text-[11px] font-extrabold text-white leading-tight tabular-nums">${Number(p.points || 0)} pts</div>`
+                    ? `<div class="text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-extrabold text-white leading-tight tabular-nums">${Number(p.points || 0)} pts</div>`
                     : (isFinishedMatch
-                        ? `<div class="text-[10px] sm:text-[11px] font-extrabold text-pl-purple leading-tight tabular-nums">${Number(p.points || 0)} pts</div>`
-                        : `<div class="text-[10px] sm:text-[11px] font-extrabold text-slate-500 leading-tight tabular-nums">-</div>`);
+                        ? `<div class="text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-extrabold text-pl-purple leading-tight tabular-nums">${Number(p.points || 0)} pts</div>`
+                        : `<div class="text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-extrabold text-slate-500 leading-tight tabular-nums">-</div>`);
                 const fixtureClass = isLiveMatch
-                    ? 'text-[9px] sm:text-[10px] font-semibold text-white/90 leading-tight whitespace-normal break-words'
-                    : 'text-[9px] sm:text-[10px] font-semibold text-slate-600 leading-tight whitespace-normal break-words';
+                    ? 'text-[8px] min-[400px]:text-[9px] sm:text-[10px] font-semibold text-white/90 leading-tight whitespace-normal break-words'
+                    : 'text-[8px] min-[400px]:text-[9px] sm:text-[10px] font-semibold text-slate-600 leading-tight whitespace-normal break-words';
                 const footerMetaHtml = `
                     ${pointsLineHtml}
                     <div class="${fixtureClass}">${renderFixtureTagHtml(p.fixTag.text)}</div>
@@ -7188,13 +7672,13 @@
                 return `
                     <div class="flex flex-col items-center min-w-0">
                         ${benchLabel ? `<div class="text-[10px] font-bold text-white/95 underline underline-offset-2 mb-1">${benchLabel}</div>` : ''}
-                        <button type="button" onclick="openFantasyPlayerInfoModal(${p.id})" class="group relative w-[74px] sm:w-[98px] rounded-lg bg-white/10 hover:bg-white/20 border ${btnBorderClass} pt-1.5 pb-0 flex flex-col items-center overflow-hidden shadow-md transition active:scale-95">
-                            <div class="absolute top-1 left-1 flex flex-col gap-0.5 z-10">
+                        <button type="button" onclick="openFantasyPlayerInfoModal(${p.id})" class="group relative w-[59px] min-[400px]:w-[64px] sm:w-[88px] md:w-[96px] rounded-lg bg-white/10 hover:bg-white/20 border ${btnBorderClass} pt-1 sm:pt-1.5 pb-0 flex flex-col items-center overflow-hidden shadow-md transition active:scale-95">
+                            <div class="absolute top-0.5 left-0.5 sm:top-1 sm:left-1 flex flex-col gap-0.5 z-10">
                                 ${renderPlayerAvailabilityBadge(p)}
                                 ${badgeHtml}
                                 ${subBadge}
                             </div>
-                            ${renderPlayerShirtGraphic(p, 'w-11 h-11 sm:w-14 sm:h-14')}
+                            ${renderPlayerShirtGraphic(p, 'w-9 h-9 min-[400px]:w-10 min-[400px]:h-10 sm:w-14 sm:h-14')}
                             <div class="${footerCardClass}">
                                 <div class="${nameClass} ${isGoldHighlightedPlayer(p) ? 'team-leeds-gold' : ''}">${escapeHtml(p.webName)}</div>
                                 ${footerMetaHtml}
@@ -7205,7 +7689,7 @@
             };
 
             return `
-                <div class="fpl-pitch rounded-3xl border border-emerald-400/30 p-2.5 sm:p-4 relative overflow-hidden space-y-3 sm:space-y-4">
+                <div class="fpl-pitch max-w-2xl mx-auto rounded-3xl border border-emerald-400/30 p-1.5 sm:p-4 relative overflow-hidden space-y-2.5 sm:space-y-4">
                     <!-- Pitch Markings -->
                     <div class="pointer-events-none absolute inset-x-0 top-0 flex justify-center">
                         <div class="fpl-banner-grad px-5 py-1 rounded-b-xl text-white text-xs font-extrabold tracking-wide shadow-md flex items-center gap-1.5">
@@ -7218,15 +7702,15 @@
                     <div class="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-24 h-24 rounded-full border-2 border-white/35"></div>
 
                     <!-- Starting XI Rows -->
-                    <div class="relative z-10 pt-6 space-y-3 sm:space-y-4">
-                        <div class="flex items-center justify-center gap-2">${gkp.map(p => renderPitchCard(p)).join('')}</div>
-                        <div class="flex items-center justify-center gap-1.5 sm:gap-2.5 flex-wrap">${defs.map(p => renderPitchCard(p)).join('')}</div>
-                        <div class="flex items-center justify-center gap-1.5 sm:gap-2.5 flex-wrap">${mids.map(p => renderPitchCard(p)).join('')}</div>
-                        <div class="flex items-center justify-center gap-2 sm:gap-4 flex-wrap">${fwds.map(p => renderPitchCard(p)).join('')}</div>
+                    <div class="relative z-10 pt-6 space-y-2.5 sm:space-y-4">
+                        <div class="flex items-center justify-center gap-1.5 sm:gap-2">${gkp.map(p => renderPitchCard(p)).join('')}</div>
+                        <div class="flex items-center justify-center gap-1 sm:gap-2 flex-nowrap">${defs.map(p => renderPitchCard(p)).join('')}</div>
+                        <div class="flex items-center justify-center gap-1 sm:gap-2 flex-nowrap">${mids.map(p => renderPitchCard(p)).join('')}</div>
+                        <div class="flex items-center justify-center gap-1.5 sm:gap-3.5 flex-nowrap">${fwds.map(p => renderPitchCard(p)).join('')}</div>
                     </div>
 
                     <!-- 4-Slot Bench Tray (Left-to-Right: GKP, 1, 2, 3) -->
-                    <div class="relative z-10 fpl-bench-tray rounded-2xl border border-white/25 p-2 sm:p-3">
+                    <div class="relative z-10 fpl-bench-tray rounded-2xl border border-white/25 p-1.5 sm:p-3">
                         <div dir="ltr" class="grid grid-cols-4 gap-1 sm:gap-2.5 justify-items-center">
                             ${bench.map((p, bIdx) => {
                                 const lbl = bIdx === 0 ? 'GKP' : `${bIdx}. ${FANTASY_POS_SHORT[p.elementType]}`;
@@ -7239,11 +7723,17 @@
         }
 
         function renderDraftFantasyBuilder(draft, stats, gwNum, isEditingAdmin) {
+            if (fantasyUiState.selectedSlotIdx !== null && !draft.slots[fantasyUiState.selectedSlotIdx]) {
+                fantasyUiState.selectedSlotIdx = null;
+            }
+            const selectedSlotIdx = fantasyUiState.selectedSlotIdx;
+
             const renderSlotCard = (slotIdx, benchLabel = '') => {
                 const player = draft.slots[slotIdx];
                 const expectedPos = getDraftSlotExpectedPosition(draft, slotIdx);
                 const isSwapSource = fantasyUiState.swapSourceIdx === slotIdx;
                 const isSwapMode = fantasyUiState.swapSourceIdx !== null;
+                const isSelectedSlot = !isSwapMode && selectedSlotIdx === slotIdx;
                 let swapEligible = false;
                 if (isSwapMode && !isSwapSource) {
                     swapEligible = canSwapDraftSlots(draft, fantasyUiState.swapSourceIdx, slotIdx);
@@ -7253,9 +7743,9 @@
                     return `
                         <div class="flex flex-col items-center min-w-0">
                             ${benchLabel ? `<div class="text-[10px] font-bold text-white/95 underline underline-offset-2 mb-1">${benchLabel}</div>` : ''}
-                            <button type="button" onclick="onDraftSlotTap(${slotIdx})" class="w-[74px] sm:w-[98px] h-[94px] sm:h-[108px] rounded-lg border-2 border-dashed ${isSwapSource ? 'border-pl-cyan bg-pl-cyan/20' : 'border-white/55 bg-black/20 hover:bg-black/30'} flex flex-col items-center justify-center gap-1 text-white transition active:scale-95">
-                                <span class="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center text-xs"><i class="fa-solid fa-plus"></i></span>
-                                <span class="text-[10px] font-bold">${FANTASY_POS_SHORT[expectedPos]}</span>
+                            <button type="button" onclick="onDraftSlotTap(${slotIdx})" class="w-[59px] min-[400px]:w-[64px] sm:w-[88px] md:w-[96px] h-[82px] min-[400px]:h-[88px] sm:h-[108px] rounded-lg border-2 border-dashed ${isSwapSource ? 'border-pl-cyan bg-pl-cyan/20' : 'border-white/55 bg-black/20 hover:bg-black/30'} flex flex-col items-center justify-center gap-1 text-white transition active:scale-95">
+                                <span class="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-white/15 flex items-center justify-center text-[11px] sm:text-xs"><i class="fa-solid fa-plus"></i></span>
+                                <span class="text-[9.5px] sm:text-[10px] font-bold">${FANTASY_POS_SHORT[expectedPos]}</span>
                             </button>
                         </div>
                     `;
@@ -7268,23 +7758,27 @@
                 return `
                     <div class="flex flex-col items-center min-w-0">
                         ${benchLabel ? `<div class="text-[10px] font-bold text-white/95 underline underline-offset-2 mb-1">${benchLabel}</div>` : ''}
-                        <button type="button" onclick="onDraftSlotTap(${slotIdx})" class="relative w-[74px] sm:w-[98px] rounded-lg pt-1.5 pb-0 flex flex-col items-center overflow-hidden shadow-md transition active:scale-95 ${
+                        <button type="button" onclick="onDraftSlotTap(${slotIdx})" class="relative w-[59px] min-[400px]:w-[64px] sm:w-[88px] md:w-[96px] rounded-lg pt-1 sm:pt-1.5 pb-0 flex flex-col items-center overflow-hidden shadow-md transition active:scale-95 ${
                             isSwapSource
                                 ? 'bg-pl-cyan/30 border-2 border-pl-cyan ring-2 ring-pl-cyan/60'
                                 : (swapEligible
                                     ? 'bg-pl-mint/25 border-2 border-pl-mint'
-                                    : (isSwapMode ? 'bg-black/25 border border-white/20 opacity-50' : 'bg-white/15 hover:bg-white/25 border border-white/30'))
+                                    : (isSwapMode
+                                        ? 'bg-black/25 border border-white/20 opacity-50'
+                                        : (isSelectedSlot
+                                            ? 'bg-pl-mint/25 border-2 border-pl-mint ring-2 ring-pl-mint/60'
+                                            : 'bg-white/15 hover:bg-white/25 border border-white/30')))
                         }">
-                            <div class="absolute top-1 left-1 flex flex-col gap-0.5 z-10">
+                            <div class="absolute top-0.5 left-0.5 sm:top-1 sm:left-1 flex flex-col gap-0.5 z-10">
                                 ${renderPlayerAvailabilityBadge(player)}
                                 ${isCap ? `<span class="w-4 h-4 rounded-full bg-ios-bg text-white border border-pl-mint text-[9px] font-black flex items-center justify-center shadow">C</span>` : ''}
                                 ${isVc ? `<span class="w-4 h-4 rounded-full bg-ios-bg/90 text-white border border-white/40 text-[9px] font-black flex items-center justify-center shadow">V</span>` : ''}
                             </div>
-                            ${renderPlayerShirtGraphic(player, 'w-11 h-11 sm:w-14 sm:h-14')}
-                            <div class="w-full bg-white text-slate-900 px-1 py-1 text-center leading-tight mt-0.5 space-y-0.5">
-                                <div class="text-[10px] sm:text-[11px] font-bold truncate ${isGoldHighlightedPlayer(player) ? 'team-leeds-gold' : ''}">${escapeHtml(player.webName)}</div>
-                                <div class="text-[9.5px] sm:text-[10.5px] font-extrabold text-pl-purple leading-tight tabular-nums">${formatTenthsMillions(player.cost)}</div>
-                                <div class="text-[9px] sm:text-[10px] font-semibold ${fixTag.isBlank ? 'text-rose-600' : 'text-slate-600'} leading-tight whitespace-normal break-words">${renderFixtureTagHtml(fixTag.text)}</div>
+                            ${renderPlayerShirtGraphic(player, 'w-9 h-9 min-[400px]:w-10 min-[400px]:h-10 sm:w-14 sm:h-14')}
+                            <div class="w-full bg-white text-slate-900 px-0.5 sm:px-1 py-0.5 sm:py-1 text-center leading-tight mt-0.5 space-y-0.5">
+                                <div class="text-[9px] min-[400px]:text-[10px] sm:text-[11px] font-bold truncate ${isGoldHighlightedPlayer(player) ? 'team-leeds-gold' : ''}">${escapeHtml(player.webName)}</div>
+                                <div class="text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] font-extrabold text-pl-purple leading-tight tabular-nums">${formatTenthsMillions(player.cost)}</div>
+                                <div class="text-[8px] min-[400px]:text-[9px] sm:text-[10px] font-semibold ${fixTag.isBlank ? 'text-rose-600' : 'text-slate-600'} leading-tight whitespace-normal break-words">${renderFixtureTagHtml(fixTag.text)}</div>
                             </div>
                         </button>
                     </div>
@@ -7300,9 +7794,65 @@
             const swapHintHtml = fantasyUiState.swapSourceIdx !== null
                 ? `<div class="rounded-xl bg-pl-cyan/15 border border-pl-cyan/40 px-3 py-2 flex items-center justify-between text-xs text-pl-cyan font-semibold">
                         <span>اختر لاعباً آخر للتبديل معه في التشكيلة أو الدكة</span>
-                        <button type="button" onclick="cancelDraftSwap()" class="px-2.5 py-1 rounded-lg bg-ios-bg text-white text-[11px]">إلغاء</button>
+                        <button type="button" onclick="cancelDraftSwap()" class="min-h-[36px] px-2.5 py-1 rounded-lg bg-ios-bg text-white text-[11px]">إلغاء</button>
                    </div>`
                 : '';
+
+            let slotBarHtml = '';
+            if (fantasyUiState.swapSourceIdx === null && selectedSlotIdx !== null && draft.slots[selectedSlotIdx]) {
+                const selPlayer = draft.slots[selectedSlotIdx];
+                const isStarter = selectedSlotIdx <= 10;
+                const isSelCap = draft.captainId === selPlayer.id;
+                const isSelVc = draft.viceCaptainId === selPlayer.id;
+                slotBarHtml = `
+                    <div id="fantasy-slot-bar" class="broadcast-card rounded-2xl border-pl-mint/40 p-3 space-y-2.5 animate-inline-expand">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                ${renderPlayerShirtGraphic(selPlayer, 'w-9 h-9 shrink-0')}
+                                <div class="min-w-0">
+                                    <div class="text-xs sm:text-sm font-bold text-white truncate ${isGoldHighlightedPlayer(selPlayer) ? 'team-leeds-gold' : ''}">${escapeHtml(selPlayer.webName)}</div>
+                                    <div class="text-[11px] text-ios-subtle truncate tabular-nums">${renderClubNameHtml(selPlayer.clubArabic)} · ${FANTASY_POS_AR[selPlayer.elementType]} · <span class="text-pl-mint font-bold">${formatTenthsMillions(selPlayer.cost)}</span></div>
+                                </div>
+                            </div>
+                            <button type="button" onclick="closeDraftSlotBar()" aria-label="إغلاق شريط اللاعب" class="w-9 h-9 rounded-full bg-ios-bg border border-ios-border text-gray-400 hover:text-white flex items-center justify-center shrink-0">
+                                <i class="fa-solid fa-xmark text-xs"></i>
+                            </button>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            ${isStarter ? `
+                                <button type="button" onclick="selectDraftSlotCaptain(${selPlayer.id})" class="min-h-[40px] px-3 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition active:scale-95 ${
+                                    isSelCap ? 'bg-pl-mint text-ios-bg shadow-sm shadow-pl-mint/25' : 'bg-pl-purple/45 hover:bg-pl-purple/65 border border-pl-magenta/40 text-white'
+                                }">
+                                    <span>C</span>
+                                    <span class="font-semibold">${isSelCap ? 'كابتن ✓' : 'كابتن'}</span>
+                                </button>
+                                <button type="button" onclick="selectDraftSlotVice(${selPlayer.id})" class="min-h-[40px] px-3 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition active:scale-95 ${
+                                    isSelVc ? 'bg-pl-cyan text-ios-bg shadow-sm shadow-pl-cyan/25' : 'bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-gray-200'
+                                }">
+                                    <span>V</span>
+                                    <span class="font-semibold">${isSelVc ? 'نائب ✓' : 'نائب'}</span>
+                                </button>
+                            ` : ''}
+                            <button type="button" onclick="startDraftSlotSwap(${selectedSlotIdx})" class="min-h-[40px] px-3 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-pl-cyan/35 text-pl-cyan text-xs font-semibold flex items-center gap-1.5 transition active:scale-95">
+                                <i class="fa-solid fa-right-left text-[11px]"></i>
+                                <span>تبديل</span>
+                            </button>
+                            <button type="button" onclick="replaceDraftSlotPlayer(${selectedSlotIdx})" class="min-h-[40px] px-3 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-white text-xs font-semibold flex items-center gap-1.5 transition active:scale-95">
+                                <i class="fa-solid fa-user-pen text-[11px] text-pl-mint"></i>
+                                <span>استبدال</span>
+                            </button>
+                            <button type="button" onclick="inspectDraftSlotPlayer(${selectedSlotIdx})" class="min-h-[40px] px-3 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-gray-200 text-xs font-semibold flex items-center gap-1.5 transition active:scale-95">
+                                <i class="fa-solid fa-circle-info text-[11px] text-pl-cyan"></i>
+                                <span>تفاصيل</span>
+                            </button>
+                            <button type="button" onclick="removeSelectedDraftPlayer(${selectedSlotIdx})" class="min-h-[40px] px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition active:scale-95">
+                                <i class="fa-solid fa-trash-can text-[11px]"></i>
+                                <span>إزالة</span>
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }
 
             const checklist = [
                 { ok: stats.count === 15, label: `15 لاعب (${Number(stats.count || 0)}/15)` },
@@ -7313,73 +7863,82 @@
             ];
 
             return `
-                <div class="space-y-3">
-                    <!-- Quick Draft Actions -->
-                    <div class="flex flex-wrap items-center gap-2">
-                        <button type="button" onclick="autoPickFantasyDraft()" class="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-pl-cyan/40 text-pl-cyan text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95">
-                            <i class="fa-solid fa-dice"></i>
-                            <span>اختيار عشوائي (Random Pick)</span>
-                        </button>
-                        <button type="button" onclick="clearFantasyDraft()" class="min-h-[44px] px-3.5 py-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-gray-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95">
-                            <i class="fa-solid fa-eraser text-rose-400"></i>
-                            <span>مسح</span>
-                        </button>
-                        ${isEditingAdmin ? `
-                            <button type="button" onclick="cancelAdminEditFantasySquad()" class="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 text-xs font-semibold">
-                                إلغاء التعديل
+                <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px] gap-3.5 items-start">
+                    <!-- Primary Pitch Column -->
+                    <div class="space-y-3 min-w-0">
+                        ${swapHintHtml}
+                        ${slotBarHtml}
+
+                        <!-- Green Pitch Builder -->
+                        <div class="fpl-pitch rounded-3xl border border-emerald-400/30 p-1.5 sm:p-4 relative overflow-hidden space-y-2.5 sm:space-y-4">
+                            <div class="pointer-events-none absolute inset-x-0 top-0 flex justify-center">
+                                <div class="fpl-banner-grad px-5 py-1 rounded-b-xl text-white text-xs font-extrabold tracking-wide shadow-md">
+                                    بناء تشكيلة Free Hit · اضغط على أي مركز للاختيار
+                                </div>
+                            </div>
+                            <div class="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-44 sm:w-56 h-20 border-2 border-t-0 border-white/40 rounded-b-sm"></div>
+                            <div class="pointer-events-none absolute top-1/2 inset-x-3 border-t-2 border-white/35"></div>
+                            <div class="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-24 h-24 rounded-full border-2 border-white/35"></div>
+
+                            <div class="relative z-10 pt-6 space-y-2.5 sm:space-y-4">
+                                <div class="flex items-center justify-center gap-1.5 sm:gap-2">${starterIndicesByPos[1].map(i => renderSlotCard(i)).join('')}</div>
+                                <div class="flex items-center justify-center gap-1 sm:gap-2 flex-nowrap">${starterIndicesByPos[2].map(i => renderSlotCard(i)).join('')}</div>
+                                <div class="flex items-center justify-center gap-1 sm:gap-2 flex-nowrap">${starterIndicesByPos[3].map(i => renderSlotCard(i)).join('')}</div>
+                                <div class="flex items-center justify-center gap-1.5 sm:gap-3.5 flex-nowrap">${starterIndicesByPos[4].map(i => renderSlotCard(i)).join('')}</div>
+                            </div>
+
+                            <div class="relative z-10 fpl-bench-tray rounded-2xl border border-white/25 p-1.5 sm:p-3">
+                                <div dir="ltr" class="grid grid-cols-4 gap-1 sm:gap-2.5 justify-items-center">
+                                    ${[11, 12, 13, 14].map((slotIdx, idx) => {
+                                        const pos = getDraftSlotExpectedPosition(draft, slotIdx);
+                                        const lbl = idx === 0 ? 'GKP' : `${idx}. ${FANTASY_POS_SHORT[pos]}`;
+                                        return `<div dir="rtl" class="flex justify-center">${renderSlotCard(slotIdx, lbl)}</div>`;
+                                    }).join('')}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Side Column on Desktop: Quick Actions + Checklist & Submit -->
+                    <div class="space-y-3 lg:sticky lg:top-[84px]">
+                        <div class="broadcast-card rounded-2xl p-3 space-y-2">
+                            <div class="text-[11px] font-bold text-ios-subtle px-0.5">أدوات البناء السريع</div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button type="button" onclick="autoPickFantasyDraft()" class="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-pl-cyan/40 text-pl-cyan text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95">
+                                    <i class="fa-solid fa-dice"></i>
+                                    <span>اختيار عشوائي (Random Pick)</span>
+                                </button>
+                                <button type="button" onclick="clearFantasyDraft()" class="min-h-[44px] px-3.5 py-2 rounded-xl bg-ios-bg hover:bg-ios-cardHover border border-ios-border text-gray-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95">
+                                    <i class="fa-solid fa-eraser text-rose-400"></i>
+                                    <span>مسح</span>
+                                </button>
+                                ${isEditingAdmin ? `
+                                    <button type="button" onclick="cancelAdminEditFantasySquad()" class="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 text-xs font-semibold">
+                                        إلغاء التعديل
+                                    </button>
+                                ` : ''}
+                            </div>
+                        </div>
+
+                        <div class="broadcast-card rounded-2xl p-3.5 space-y-3">
+                            <div class="text-[11px] font-bold text-ios-subtle">شروط الاعتماد</div>
+                            <div class="flex flex-wrap lg:flex-col gap-2 text-[11px]">
+                                ${checklist.map(item => `
+                                    <span class="inline-flex items-center gap-1.5 ${item.ok ? 'text-pl-mint' : 'text-ios-subtle'}">
+                                        <i class="fa-solid ${item.ok ? 'fa-circle-check' : 'fa-circle-dot'} text-[10px]"></i>
+                                        <span>${item.label}</span>
+                                    </span>
+                                `).join('')}
+                            </div>
+                            <button type="button" onclick="confirmSubmitFantasySquad()" ${stats.isValidToSubmit ? '' : 'disabled'} class="w-full min-h-[48px] py-3 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition ${
+                                stats.isValidToSubmit
+                                    ? 'pl-accent-gradient text-white shadow-lg shadow-pl-magenta/25 active:scale-[0.99]'
+                                    : 'bg-ios-bg border border-ios-border text-ios-subtle opacity-60 cursor-not-allowed'
+                            }">
+                                <i class="fa-solid ${isEditingAdmin ? 'fa-floppy-disk' : 'fa-lock'}"></i>
+                                <span>${isEditingAdmin ? 'حفظ تعديلات المشرف' : 'تأكيد واعتماد التشكيلة (قفل نهائي)'}</span>
                             </button>
-                        ` : ''}
-                    </div>
-
-                    ${swapHintHtml}
-
-                    <!-- Green Pitch Builder -->
-                    <div class="fpl-pitch rounded-3xl border border-emerald-400/30 p-2.5 sm:p-4 relative overflow-hidden space-y-3 sm:space-y-4">
-                        <div class="pointer-events-none absolute inset-x-0 top-0 flex justify-center">
-                            <div class="fpl-banner-grad px-5 py-1 rounded-b-xl text-white text-xs font-extrabold tracking-wide shadow-md">
-                                بناء تشكيلة Free Hit · اضغط على أي مركز للاختيار
-                            </div>
                         </div>
-                        <div class="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-44 sm:w-56 h-20 border-2 border-t-0 border-white/40 rounded-b-sm"></div>
-                        <div class="pointer-events-none absolute top-1/2 inset-x-3 border-t-2 border-white/35"></div>
-                        <div class="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-24 h-24 rounded-full border-2 border-white/35"></div>
-
-                        <div class="relative z-10 pt-6 space-y-3 sm:space-y-4">
-                            <div class="flex items-center justify-center gap-2">${starterIndicesByPos[1].map(i => renderSlotCard(i)).join('')}</div>
-                            <div class="flex items-center justify-center gap-1.5 sm:gap-2.5 flex-wrap">${starterIndicesByPos[2].map(i => renderSlotCard(i)).join('')}</div>
-                            <div class="flex items-center justify-center gap-1.5 sm:gap-2.5 flex-wrap">${starterIndicesByPos[3].map(i => renderSlotCard(i)).join('')}</div>
-                            <div class="flex items-center justify-center gap-2 sm:gap-4 flex-wrap">${starterIndicesByPos[4].map(i => renderSlotCard(i)).join('')}</div>
-                        </div>
-
-                        <div class="relative z-10 fpl-bench-tray rounded-2xl border border-white/25 p-2 sm:p-3">
-                            <div dir="ltr" class="grid grid-cols-4 gap-1 sm:gap-2.5 justify-items-center">
-                                ${[11, 12, 13, 14].map((slotIdx, idx) => {
-                                    const pos = getDraftSlotExpectedPosition(draft, slotIdx);
-                                    const lbl = idx === 0 ? 'GKP' : `${idx}. ${FANTASY_POS_SHORT[pos]}`;
-                                    return `<div dir="rtl" class="flex justify-center">${renderSlotCard(slotIdx, lbl)}</div>`;
-                                }).join('')}
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Validation Checklist & Final Submit Button -->
-                    <div class="rounded-2xl bg-ios-card border border-ios-border p-3.5 space-y-3">
-                        <div class="flex flex-wrap gap-2 text-[11px]">
-                            ${checklist.map(item => `
-                                <span class="inline-flex items-center gap-1 ${item.ok ? 'text-pl-mint' : 'text-ios-subtle'}">
-                                    <i class="fa-solid ${item.ok ? 'fa-circle-check' : 'fa-circle-dot'} text-[10px]"></i>
-                                    <span>${item.label}</span>
-                                </span>
-                            `).join('')}
-                        </div>
-                        <button type="button" onclick="confirmSubmitFantasySquad()" ${stats.isValidToSubmit ? '' : 'disabled'} class="w-full min-h-[48px] py-3 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition ${
-                            stats.isValidToSubmit
-                                ? 'pl-accent-gradient text-white shadow-lg shadow-pl-magenta/25 active:scale-[0.99]'
-                                : 'bg-ios-bg border border-ios-border text-ios-subtle opacity-60 cursor-not-allowed'
-                        }">
-                            <i class="fa-solid ${isEditingAdmin ? 'fa-floppy-disk' : 'fa-lock'}"></i>
-                            <span>${isEditingAdmin ? 'حفظ تعديلات المشرف' : 'تأكيد واعتماد التشكيلة (قفل نهائي)'}</span>
-                        </button>
                     </div>
                 </div>
             `;
@@ -7414,6 +7973,11 @@
             renderFantasyTab();
         }
 
+        function closeDraftSlotBar() {
+            fantasyUiState.selectedSlotIdx = null;
+            renderFantasyTab();
+        }
+
         function onDraftSlotTap(slotIdx) {
             const draft = getOrCreateDraft(state.activeGwId, fantasyUiState.selectedPredictor);
             if (fantasyUiState.swapSourceIdx !== null) {
@@ -7436,6 +8000,7 @@
                         draft.viceCaptainId = null;
                     }
                     fantasyUiState.swapSourceIdx = null;
+                    fantasyUiState.selectedSlotIdx = null;
                     renderFantasyTab();
                 } else {
                     showToast('تبديل غير مسموح — يجب الحفاظ على 3 مدافعين، 2 وسط، 1 مهاجم على الأقل');
@@ -7445,10 +8010,88 @@
 
             const existingPlayer = draft.slots[slotIdx];
             if (!existingPlayer) {
+                fantasyUiState.selectedSlotIdx = null;
                 openFantasyPickerModal(slotIdx);
                 return;
             }
-            openFantasySlotActionModal(slotIdx);
+            fantasyUiState.selectedSlotIdx = fantasyUiState.selectedSlotIdx === slotIdx ? null : slotIdx;
+            renderFantasyTab();
+        }
+
+        function selectDraftSlotCaptain(playerId) {
+            const draft = getOrCreateDraft(state.activeGwId, fantasyUiState.selectedPredictor);
+            if (draft.viceCaptainId === playerId) {
+                draft.viceCaptainId = draft.captainId && draft.captainId !== playerId ? draft.captainId : null;
+            }
+            draft.captainId = playerId;
+            renderFantasyTab();
+        }
+
+        function selectDraftSlotVice(playerId) {
+            const draft = getOrCreateDraft(state.activeGwId, fantasyUiState.selectedPredictor);
+            if (draft.captainId === playerId) {
+                draft.captainId = draft.viceCaptainId && draft.viceCaptainId !== playerId ? draft.viceCaptainId : null;
+            }
+            draft.viceCaptainId = playerId;
+            renderFantasyTab();
+        }
+
+        function startDraftSlotSwap(slotIdx) {
+            fantasyUiState.selectedSlotIdx = null;
+            fantasyUiState.swapSourceIdx = slotIdx;
+            renderFantasyTab();
+        }
+
+        function replaceDraftSlotPlayer(slotIdx) {
+            fantasyUiState.selectedSlotIdx = null;
+            openFantasyPickerModal(slotIdx);
+        }
+
+        function removeSelectedDraftPlayer(slotIdx) {
+            const draft = getOrCreateDraft(state.activeGwId, fantasyUiState.selectedPredictor);
+            const removed = draft.slots[slotIdx];
+            draft.slots[slotIdx] = null;
+            if (removed && draft.captainId === removed.id) draft.captainId = null;
+            if (removed && draft.viceCaptainId === removed.id) draft.viceCaptainId = null;
+            fantasyUiState.selectedSlotIdx = null;
+            renderFantasyTab();
+        }
+
+        function inspectDraftSlotPlayer(slotIdx) {
+            const draft = getOrCreateDraft(state.activeGwId, fantasyUiState.selectedPredictor);
+            const player = draft.slots[slotIdx];
+            if (!player) return;
+            const gwNum = getGwNumberFromId(state.activeGwId);
+            const fixTag = getTeamFixtureTag(player.teamId, gwNum);
+            const headerEl = document.getElementById('fantasy-player-info-header');
+            const bodyEl = document.getElementById('fantasy-player-info-body');
+            if (!headerEl || !bodyEl) return;
+
+            headerEl.innerHTML = `
+                <h3 class="text-sm sm:text-base font-bold text-white ${isGoldHighlightedPlayer(player) ? 'team-leeds-gold' : ''}">${escapeHtml(player.webName)}</h3>
+                <p class="text-[11px] text-ios-subtle">${renderClubNameHtml(player.clubArabic)} · ${FANTASY_POS_AR[player.elementType]} · ${formatTenthsMillions(player.cost)}</p>
+            `;
+            const rows = [
+                { label: 'مباراة الجولة', val: fixTag.text },
+                { label: 'إجمالي نقاط الموسم', val: `${Number(player.totalPoints || 0)} pts` },
+                { label: 'الأهداف المسجلة', val: Number(player.goalsScored || 0) },
+                { label: 'الصناعة (Assists)', val: Number(player.assists || 0) },
+                { label: 'الكلين شيت (CS)', val: Number(player.cleanSheets || 0) },
+                { label: 'معدل الفورمة (Form)', val: Number(player.form || 0).toFixed(1) },
+                { label: 'المساهمة المتوقعة (xGI)', val: Number(player.xGI || 0).toFixed(2) }
+            ];
+            bodyEl.innerHTML = `
+                ${player.news ? `<div class="p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-center font-semibold">${escapeHtml(player.news)}</div>` : ''}
+                <div class="divide-y divide-ios-border rounded-xl bg-ios-bg border border-ios-border px-3">
+                    ${rows.map(r => `
+                        <div class="py-2 flex items-center justify-between">
+                            <span class="text-ios-subtle">${r.label}</span>
+                            <span class="font-bold text-white tabular-nums">${r.val}</span>
+                        </div>
+                    `).join('')}
+                </div>
+            `;
+            openModal('modal-fantasy-player-info');
         }
 
         function openFantasySlotActionModal(slotIdx) {
@@ -7698,6 +8341,7 @@
                 if (secondStarter) draft.viceCaptainId = secondStarter.id;
             }
 
+            fantasyUiState.selectedSlotIdx = null;
             closeModal('modal-fantasy-picker');
             renderFantasyTab();
         }
@@ -7815,6 +8459,7 @@
 
             fantasyUiState.draftsByKey[getDraftKey(state.activeGwId, fantasyUiState.selectedPredictor)] = pickedDraft;
             fantasyUiState.swapSourceIdx = null;
+            fantasyUiState.selectedSlotIdx = null;
             renderFantasyTab();
             showToast('تم اختيار تشكيلة عشوائية ضمن 100.0m — يمكنك تعديلها قبل الاعتماد');
         }
@@ -7822,6 +8467,7 @@
         function clearFantasyDraft() {
             fantasyUiState.draftsByKey[getDraftKey(state.activeGwId, fantasyUiState.selectedPredictor)] = createEmptyFantasyDraft();
             fantasyUiState.swapSourceIdx = null;
+            fantasyUiState.selectedSlotIdx = null;
             renderFantasyTab();
         }
 
@@ -8017,12 +8663,14 @@
             fantasyUiState.draftsByKey[getDraftKey(gwId, predictorName)] = loadedDraft;
             fantasyUiState.adminEditingSquadId = squadId;
             fantasyUiState.swapSourceIdx = null;
+            fantasyUiState.selectedSlotIdx = null;
             renderFantasyTab();
         }
 
         function cancelAdminEditFantasySquad() {
             fantasyUiState.adminEditingSquadId = null;
             fantasyUiState.swapSourceIdx = null;
+            fantasyUiState.selectedSlotIdx = null;
             renderFantasyTab();
         }
 
@@ -8647,9 +9295,17 @@
             removePredictor,
             selectGameweek,
             setPredictorFilter,
+            togglePinActivePredictor,
             setMatchStatusFilter,
             toggleCompactMatchesView,
             clearMatchFilters,
+            toggleInlinePredictionDrawer,
+            closeInlinePredictionDrawer,
+            selectInlinePredictor,
+            stepInlinePredictionScore,
+            updateInlinePredictionNote,
+            saveInlinePrediction,
+            deleteInlinePrediction,
             syncLiveScoresFromPlApi,
             openPredictionModal,
             openResultModal,
@@ -8672,6 +9328,13 @@
             syncActiveFantasyLivePoints,
             onDraftSlotTap,
             cancelDraftSwap,
+            closeDraftSlotBar,
+            selectDraftSlotCaptain,
+            selectDraftSlotVice,
+            startDraftSlotSwap,
+            replaceDraftSlotPlayer,
+            inspectDraftSlotPlayer,
+            removeSelectedDraftPlayer,
             openFantasySlotActionModal,
             setDraftCaptain,
             setDraftViceCaptain,

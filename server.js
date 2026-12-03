@@ -17,8 +17,18 @@ const mimeTypes = {
   '.ico': 'image/x-icon'
 };
 
-// In-memory TTL cache for fixed-allowlist Fantasy Premier League API endpoints
+// In-memory TTL cache & in-flight request coalescing for fixed-allowlist FPL API endpoints
 const fplCache = new Map();
+const inFlightFplFetches = new Map();
+
+function getIndexVersionTag() {
+  try {
+    const stat = fs.statSync(path.join(ROOT_DIR, 'index.html'));
+    return `${Math.floor(stat.mtimeMs)}-${stat.size}`;
+  } catch {
+    return '1';
+  }
+}
 
 function compactBootstrapJson(boot) {
   return JSON.stringify({
@@ -118,7 +128,11 @@ function compactLiveJson(liveData) {
 async function fetchUpstreamFplJson(cacheKey, upstreamUrl, ttlMs, forceRefresh = false, { compact = false, compactBuilder = null } = {}) {
   const now = Date.now();
   const cached = fplCache.get(cacheKey);
-  if (!forceRefresh && cached && now - cached.fetchedAt < ttlMs) {
+  const minForceFloorMs = cacheKey === 'bootstrap' ? 30 * 1000 : 8 * 1000;
+  const withinNormalTtl = !forceRefresh && cached && (now - cached.fetchedAt < ttlMs);
+  const withinForceFloor = forceRefresh && cached && (now - cached.fetchedAt < minForceFloorMs);
+
+  if (withinNormalTtl || withinForceFloor) {
     if (compact && compactBuilder) {
       if (!cached.compactPayload) cached.compactPayload = compactBuilder(JSON.parse(cached.payload));
       return cached.compactPayload;
@@ -126,31 +140,45 @@ async function fetchUpstreamFplJson(cacheKey, upstreamUrl, ttlMs, forceRefresh =
     return cached.payload;
   }
 
-  try {
-    const upstreamRes = await fetch(upstreamUrl, {
-      headers: {
-        'User-Agent': 'AjLeaguePrediction/1.0 (+https://fantasy.premierleague.com)',
-        'Accept': 'application/json'
-      },
-      signal: AbortSignal.timeout(10000)
-    });
+  let pending = inFlightFplFetches.get(cacheKey);
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const upstreamRes = await fetch(upstreamUrl, {
+          headers: {
+            'User-Agent': 'AjLeaguePrediction/1.0 (+https://fantasy.premierleague.com)',
+            'Accept': 'application/json'
+          },
+          signal: AbortSignal.timeout(10000)
+        });
 
-    if (!upstreamRes.ok) {
-      throw new Error(`FPL upstream HTTP ${upstreamRes.status}`);
-    }
+        if (!upstreamRes.ok) {
+          throw new Error(`FPL upstream HTTP ${upstreamRes.status}`);
+        }
 
-    const payload = await upstreamRes.text();
-    const parsed = JSON.parse(payload);
-    const compactPayload = compactBuilder ? compactBuilder(parsed) : null;
-    fplCache.set(cacheKey, { payload, compactPayload, fetchedAt: now });
-    return (compact && compactPayload) ? compactPayload : payload;
-  } catch (err) {
-    if (cached) {
-      if (compact && cached.compactPayload) return cached.compactPayload;
-      return cached.payload;
-    }
-    throw err;
+        const payload = await upstreamRes.text();
+        const parsed = JSON.parse(payload);
+        const compactPayload = compactBuilder ? compactBuilder(parsed) : null;
+        fplCache.set(cacheKey, { payload, compactPayload, fetchedAt: Date.now() });
+        return fplCache.get(cacheKey);
+      } catch (err) {
+        if (cached) {
+          return cached;
+        }
+        throw err;
+      } finally {
+        inFlightFplFetches.delete(cacheKey);
+      }
+    })();
+    inFlightFplFetches.set(cacheKey, pending);
   }
+
+  const entry = await pending;
+  if (compact && compactBuilder) {
+    if (!entry.compactPayload) entry.compactPayload = compactBuilder(JSON.parse(entry.payload));
+    return entry.compactPayload;
+  }
+  return entry.payload;
 }
 
 function resolveSafePath(baseDir, relPath) {
@@ -178,8 +206,20 @@ http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && cleanPath === '/api/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok: true, timestamp: new Date().toISOString() }));
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
+    res.end(JSON.stringify({ ok: true, version: getIndexVersionTag(), timestamp: new Date().toISOString() }));
+    return;
+  }
+
+  if (req.method === 'GET' && cleanPath === '/api/version') {
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
+    res.end(JSON.stringify({ version: getIndexVersionTag() }));
     return;
   }
 
@@ -200,7 +240,7 @@ http.createServer(async (req, res) => {
         'Cache-Control': 'no-store'
       });
       res.end(jsonText);
-    } catch (err) {
+    } catch {
       res.writeHead(502, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*'
@@ -244,7 +284,7 @@ http.createServer(async (req, res) => {
         'Cache-Control': 'no-store'
       });
       res.end(jsonText);
-    } catch (err) {
+    } catch {
       res.writeHead(502, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*'
@@ -276,7 +316,7 @@ http.createServer(async (req, res) => {
         'Cache-Control': 'no-store'
       });
       res.end(jsonText);
-    } catch (err) {
+    } catch {
       res.writeHead(502, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*'
@@ -323,7 +363,7 @@ http.createServer(async (req, res) => {
         'Cache-Control': 'public, max-age=86400'
       });
       res.end(buffer);
-    } catch (err) {
+    } catch {
       if (cached?.buffer) {
         res.writeHead(200, {
           'Content-Type': 'image/png',
@@ -354,7 +394,11 @@ http.createServer(async (req, res) => {
       if (err) {
         onMissing();
       } else {
-        res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
+        const headers = { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' };
+        if (ext === '.html' || ext === '.json' || ext === '') {
+          headers['Cache-Control'] = 'no-store, no-cache, must-revalidate';
+        }
+        res.writeHead(200, headers);
         res.end(content);
       }
     });
@@ -372,7 +416,10 @@ http.createServer(async (req, res) => {
           res.writeHead(500);
           res.end('Server Error');
         } else {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store, no-cache, must-revalidate'
+          });
           res.end(indexContent);
         }
       });
