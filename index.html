@@ -4,16 +4,20 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     
-    <!-- iOS PWA / Add to Home Screen Meta Tags -->
+    <!-- iOS PWA / Add to Home Screen & Anti-Cache Meta Tags -->
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Aj League">
     <meta name="mobile-web-app-capable" content="yes">
-    <meta name="theme-color" content="#0b0e14">
+    <meta name="theme-color" content="#090c12">
 
     <title>Aj League Prediction</title>
-    <link rel="icon" type="image/jpeg" href="/assets/aistudio/Aj-League-Logo_3a033d79.jpg">
-    <link rel="apple-touch-icon" href="/assets/aistudio/Aj-League-Logo_3a033d79.jpg">
+    <link rel="manifest" href="/manifest.json">
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 
     <!-- Google Font: Readex Pro (Arabic Modern Typography) & CDN Preconnects -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -21,6 +25,9 @@
     <link rel="preconnect" href="https://a.espncdn.com" crossorigin>
     <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
     <link rel="dns-prefetch" href="https://firestore.googleapis.com">
+    <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js" crossorigin>
+    <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js" crossorigin>
+    <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Readex+Pro:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
     <!-- Font Awesome Icons -->
@@ -367,8 +374,11 @@
                 <img id="header-brand-logo" src="/assets/aistudio/Aj-League-Logo_3a033d79.jpg" alt="Aj League" class="h-10 sm:h-11 w-auto object-contain select-none transition-opacity duration-200">
             </div>
 
-            <!-- Left Side (RTL end): Theme Switch + Admin Utility Controls -->
+            <!-- Left Side (RTL end): Refresh + Theme Switch + Admin Utility Controls -->
             <div class="justify-self-end flex items-center gap-1 sm:gap-1.5 min-w-0">
+                <button id="header-refresh-btn" type="button" onclick="manualAppForceRefresh()" title="تحديث التطبيق والنتائج الآن" class="min-h-[38px] min-w-[38px] px-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-pl-mint flex items-center justify-center transition active:scale-95 shrink-0">
+                    <i id="header-refresh-icon" class="fa-solid fa-arrows-rotate text-xs sm:text-sm"></i>
+                </button>
                 <button id="theme-toggle-btn" type="button" onclick="toggleTheme()" title="تبديل المظهر (فاتح / داكن)" class="min-h-[38px] min-w-[38px] px-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-amber-300 flex items-center justify-center transition active:scale-95 shrink-0">
                     <i id="theme-toggle-icon" class="fa-solid fa-sun text-xs sm:text-sm"></i>
                 </button>
@@ -487,7 +497,16 @@
 
             <!-- Chronological Fixtures Grid (1-col mobile, 2-col desktop broadcast grid) -->
             <div id="fixtures-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
-                <!-- Match Cards or Broadcast Skeletons injected by JS -->
+                <div class="broadcast-card rounded-2xl p-4 space-y-3 animate-pulse">
+                    <div class="h-3.5 w-32 rounded bg-ios-border/60"></div>
+                    <div class="h-12 rounded-xl bg-ios-bg/80"></div>
+                    <div class="h-9 rounded-xl bg-ios-bg/60"></div>
+                </div>
+                <div class="broadcast-card rounded-2xl p-4 space-y-3 animate-pulse">
+                    <div class="h-3.5 w-28 rounded bg-ios-border/60"></div>
+                    <div class="h-12 rounded-xl bg-ios-bg/80"></div>
+                    <div class="h-9 rounded-xl bg-ios-bg/60"></div>
+                </div>
             </div>
         </section>
 
@@ -1171,30 +1190,78 @@
 
     <!-- ==================== APPLICATION JAVASCRIPT (FIREBASE CLOUD FIRESTORE) ==================== -->
     <script type="module">
-        import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
-        import {
-            getAuth,
-            GoogleAuthProvider,
-            signInWithPopup,
-            signOut,
-            onAuthStateChanged
-        } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js';
-        import {
-            getFirestore,
-            doc,
-            collection,
-            query,
-            where,
-            getDocFromServer,
-            getDocsFromServer,
-            setDoc,
-            updateDoc,
-            deleteDoc,
-            writeBatch,
-            onSnapshot,
-            serverTimestamp,
-            Timestamp
-        } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
+        // Dynamically loaded Firebase SDK bindings so UI & PL live feeds boot instantaneously on Safari / iOS Home Screen even if gstatic CDN is slow
+        let initializeApp, getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged;
+        let initializeFirestore, getFirestore, doc, collection, query, where, getDocFromServer, getDocsFromServer, setDoc, updateDoc, deleteDoc, writeBatch, onSnapshot, serverTimestamp, Timestamp;
+        let firebaseSdkPromise = null;
+
+        const FALLBACK_FIREBASE_CONFIG = {
+            projectId: 'evident-summit-2c62s',
+            appId: '1:961562871456:web:725874e9a5325071856bc5',
+            apiKey: 'AIzaSyBzZkGKdIR_zGgzExCC9N60ODmwZ4dTDtk',
+            authDomain: 'evident-summit-2c62s.firebaseapp.com',
+            firestoreDatabaseId: 'ai-studio-ajleague-679fc082-d674-4a3d-ad11-7e26611d066c',
+            storageBucket: 'evident-summit-2c62s.firebasestorage.app',
+            messagingSenderId: '961562871456',
+            measurementId: '',
+            oAuthClientId: '961562871456-jeqhn8mukv8tdno1p08m7ml08ec1sr1i.apps.googleusercontent.com',
+            recaptchaSiteKey: ''
+        };
+
+        async function loadFirebaseSdk() {
+            if (!firebaseSdkPromise) {
+                firebaseSdkPromise = Promise.all([
+                    import('https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js'),
+                    import('https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js'),
+                    import('https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js')
+                ]).then(([appMod, authMod, fsMod]) => {
+                    initializeApp = appMod.initializeApp;
+                    getAuth = authMod.getAuth;
+                    GoogleAuthProvider = authMod.GoogleAuthProvider;
+                    signInWithPopup = authMod.signInWithPopup;
+                    signInWithRedirect = authMod.signInWithRedirect;
+                    getRedirectResult = authMod.getRedirectResult;
+                    signOut = authMod.signOut;
+                    onAuthStateChanged = authMod.onAuthStateChanged;
+                    initializeFirestore = fsMod.initializeFirestore;
+                    getFirestore = fsMod.getFirestore;
+                    doc = fsMod.doc;
+                    collection = fsMod.collection;
+                    query = fsMod.query;
+                    where = fsMod.where;
+                    getDocFromServer = fsMod.getDocFromServer;
+                    getDocsFromServer = fsMod.getDocsFromServer;
+                    setDoc = fsMod.setDoc;
+                    updateDoc = fsMod.updateDoc;
+                    deleteDoc = fsMod.deleteDoc;
+                    writeBatch = fsMod.writeBatch;
+                    onSnapshot = fsMod.onSnapshot;
+                    serverTimestamp = fsMod.serverTimestamp;
+                    Timestamp = fsMod.Timestamp;
+                });
+            }
+            return firebaseSdkPromise;
+        }
+
+        function isStandalonePwa() {
+            try {
+                return Boolean(
+                    window.navigator?.standalone === true ||
+                    (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches)
+                );
+            } catch {
+                return false;
+            }
+        }
+
+        // Clean cache-buster param injected on auto-update reload
+        try {
+            const cleanUrl = new URL(window.location.href);
+            if (cleanUrl.searchParams.has('_v')) {
+                cleanUrl.searchParams.delete('_v');
+                window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+            }
+        } catch {}
 
         const LEAGUE_ID = 'aj_league_26_27';
 
@@ -1792,7 +1859,10 @@
         }
 
         async function signInWithGoogle() {
-            if (!auth) return null;
+            if (!auth || !GoogleAuthProvider) {
+                showToast('جاري تجهيز الاتصال بجوجل، حاول مرة أخرى بعد لحظة');
+                return null;
+            }
             try {
                 const provider = new GoogleAuthProvider();
                 const res = await signInWithPopup(auth, provider);
@@ -1802,6 +1872,16 @@
                 showToast('تم تسجيل دخول المشرف بنجاح');
                 return res.user;
             } catch (err) {
+                const code = String(err?.code || '').toLowerCase();
+                if (isStandalonePwa() && signInWithRedirect && (code.includes('popup-blocked') || code.includes('operation-not-supported') || code.includes('cancelled-popup-request'))) {
+                    try {
+                        const provider = new GoogleAuthProvider();
+                        await signInWithRedirect(auth, provider);
+                        return null;
+                    } catch (redirErr) {
+                        console.error('Google Redirect Sign-In error:', redirErr);
+                    }
+                }
                 console.error('Google Sign-In error:', err);
                 showToast('تعذر تسجيل الدخول عبر قوقل');
                 return null;
@@ -1996,6 +2076,9 @@
 
             ensureChronologicalSorting();
             renderAll();
+            if (areAllInitialSnapshotsLoaded() || cloudPredictions.size > 0) {
+                saveQuickCloudCacheToLocalStorage();
+            }
             maybeAutoAdvanceWhenEnded(Date.now());
             maybeAutoSyncActiveGameweekScores(Date.now());
             maybeTriggerAdminSeasonSync();
@@ -2160,6 +2243,15 @@
             // Automatic background cache writes inside onSnapshot are disabled to preserve Firestore daily write quota.
         }
 
+        function handleListenerError(error, operationType, path) {
+            const msg = String(error?.message || error || '').toLowerCase();
+            if (isFirestoreQuotaError(error) || msg.includes('offline') || msg.includes('unavailable') || msg.includes('network') || msg.includes('internal')) {
+                console.warn(`Firestore listener notice (${path}):`, error?.message || error);
+                return;
+            }
+            handleFirestoreError(error, operationType, path);
+        }
+
         function attachFirestoreListeners() {
             const leaguePath = `leagues/${LEAGUE_ID}`;
             onSnapshot(
@@ -2177,7 +2269,7 @@
                     scheduleCloudRebuild();
                 },
                 (error) => {
-                    handleFirestoreError(error, OperationType.GET, leaguePath);
+                    handleListenerError(error, OperationType.GET, leaguePath);
                 }
             );
 
@@ -2191,7 +2283,7 @@
                     scheduleCloudRebuild();
                 },
                 (error) => {
-                    handleFirestoreError(error, OperationType.LIST, gwPath);
+                    handleListenerError(error, OperationType.LIST, gwPath);
                 }
             );
 
@@ -2205,7 +2297,7 @@
                     scheduleCloudRebuild();
                 },
                 (error) => {
-                    handleFirestoreError(error, OperationType.LIST, fixturesPath);
+                    handleListenerError(error, OperationType.LIST, fixturesPath);
                 }
             );
 
@@ -2219,7 +2311,7 @@
                     scheduleCloudRebuild();
                 },
                 (error) => {
-                    handleFirestoreError(error, OperationType.LIST, predsPath);
+                    handleListenerError(error, OperationType.LIST, predsPath);
                 }
             );
 
@@ -2235,7 +2327,7 @@
                     maybeSyncAdminFantasyLockedPoints();
                 },
                 (error) => {
-                    handleFirestoreError(error, OperationType.LIST, squadsPath);
+                    handleListenerError(error, OperationType.LIST, squadsPath);
                 }
             );
 
@@ -2254,39 +2346,373 @@
             );
         }
 
+        const QUICK_CLOUD_CACHE_KEY = 'aj_league_cloud_quick_cache_v1';
+
+        function decodeFirestoreRestValue(val) {
+            if (!val || typeof val !== 'object') return null;
+            if ('stringValue' in val) return String(val.stringValue);
+            if ('integerValue' in val) return Number(val.integerValue);
+            if ('doubleValue' in val) return Number(val.doubleValue);
+            if ('booleanValue' in val) return Boolean(val.booleanValue);
+            if ('nullValue' in val) return null;
+            if ('timestampValue' in val) return String(val.timestampValue);
+            if ('arrayValue' in val) {
+                const arr = val.arrayValue?.values;
+                return Array.isArray(arr) ? arr.map(decodeFirestoreRestValue) : [];
+            }
+            if ('mapValue' in val) {
+                const fields = val.mapValue?.fields || {};
+                const out = {};
+                Object.entries(fields).forEach(([k, v]) => {
+                    out[k] = decodeFirestoreRestValue(v);
+                });
+                return out;
+            }
+            return null;
+        }
+
+        function decodeFirestoreRestDoc(docObj) {
+            const fields = docObj?.fields || {};
+            const out = {};
+            Object.entries(fields).forEach(([k, v]) => {
+                out[k] = decodeFirestoreRestValue(v);
+            });
+            return out;
+        }
+
+        function saveQuickCloudCacheToLocalStorage() {
+            try {
+                if (typeof localStorage === 'undefined' || !cloudLeague) return;
+                const serializeTs = (v) => (v && typeof v.toDate === 'function') ? v.toDate().toISOString() : (typeof v === 'string' ? v : null);
+                const gws = [];
+                cloudGameweeks.forEach((d, id) => {
+                    gws.push([id, { number: d.number, name: d.name, deadlineAt: serializeTs(d.deadlineAt) }]);
+                });
+                const fixes = [];
+                cloudFixtures.forEach((d, id) => {
+                    fixes.push([id, { gwId: d.gwId, kickoffISO: d.kickoffISO, orderIndex: d.orderIndex, teamA: d.teamA, teamB: d.teamB, actualA: d.actualA ?? null, actualB: d.actualB ?? null }]);
+                });
+                const preds = [];
+                cloudPredictions.forEach((d, id) => {
+                    preds.push([id, { gwId: d.gwId, fixtureId: d.fixtureId, predictorName: d.predictorName, scoreA: d.scoreA, scoreB: d.scoreB, winnerLabel: d.winnerLabel, note: d.note || '' }]);
+                });
+                const squads = [];
+                cloudFantasySquads.forEach((d, id) => {
+                    squads.push([id, { gwId: d.gwId, predictorName: d.predictorName, budgetCap: d.budgetCap, totalCost: d.totalCost, playerIds: d.playerIds, playerMeta: d.playerMeta, captainId: d.captainId, viceCaptainId: d.viceCaptainId, lockedPoints: d.lockedPoints ?? null, pointsStatus: d.pointsStatus }]);
+                });
+                const payload = {
+                    savedAt: Date.now(),
+                    league: {
+                        name: cloudLeague.name,
+                        season: cloudLeague.season,
+                        activeGwId: cloudLeague.activeGwId,
+                        predictors: cloudLeague.predictors,
+                        whatsappUseArabicDigits: cloudLeague.whatsappUseArabicDigits,
+                        whatsappIncludeDates: cloudLeague.whatsappIncludeDates,
+                        isPublicLeague: true,
+                        ownerUid: cloudLeague.ownerUid
+                    },
+                    gameweeks: gws,
+                    fixtures: fixes,
+                    predictions: preds,
+                    fantasySquads: squads
+                };
+                localStorage.setItem(QUICK_CLOUD_CACHE_KEY, JSON.stringify(payload));
+            } catch {
+                // Ignore localStorage quota failures gracefully
+            }
+        }
+
+        function hydrateQuickCloudCacheFromLocalStorage() {
+            try {
+                if (typeof localStorage === 'undefined' || cloudLeague || cloudPredictions.size > 0) return false;
+                const raw = localStorage.getItem(QUICK_CLOUD_CACHE_KEY);
+                if (!raw) return false;
+                const parsed = JSON.parse(raw);
+                if (!parsed?.league || !Array.isArray(parsed.fixtures) || parsed.fixtures.length === 0) return false;
+                cloudLeague = parsed.league;
+                if (Array.isArray(parsed.gameweeks)) {
+                    cloudGameweeks.clear();
+                    parsed.gameweeks.forEach(([id, data]) => cloudGameweeks.set(id, data));
+                }
+                cloudFixtures.clear();
+                parsed.fixtures.forEach(([id, data]) => cloudFixtures.set(id, data));
+                if (Array.isArray(parsed.predictions)) {
+                    cloudPredictions.clear();
+                    parsed.predictions.forEach(([id, data]) => cloudPredictions.set(id, data));
+                }
+                if (Array.isArray(parsed.fantasySquads)) {
+                    cloudFantasySquads.clear();
+                    parsed.fantasySquads.forEach(([id, data]) => cloudFantasySquads.set(id, data));
+                }
+                rebuildStateFromCloud();
+                return true;
+            } catch {
+                return false;
+            }
+        }
+
+        let restFastHydrateInFlight = null;
+        async function hydrateCloudViaRestFastPath({ force = false } = {}) {
+            if (!force && areAllInitialSnapshotsLoaded()) return false;
+            if (restFastHydrateInFlight) return restFastHydrateInFlight;
+            restFastHydrateInFlight = (async () => {
+                try {
+                    const cfg = FALLBACK_FIREBASE_CONFIG;
+                    const base = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents`;
+                    const keyQs = `?key=${encodeURIComponent(cfg.apiKey)}`;
+                    const runCollectionQuery = async (collectionId) => {
+                        const res = await fetch(`${base}/leagues/${LEAGUE_ID}:runQuery${keyQs}`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            cache: 'no-store',
+                            body: JSON.stringify({
+                                structuredQuery: {
+                                    from: [{ collectionId }],
+                                    where: {
+                                        fieldFilter: {
+                                            field: { fieldPath: 'isPublicLeague' },
+                                            op: 'EQUAL',
+                                            value: { booleanValue: true }
+                                        }
+                                    },
+                                    limit: 1000
+                                }
+                            })
+                        });
+                        if (!res.ok) throw new Error(`REST ${collectionId} ${res.status}`);
+                        const rows = await res.json();
+                        return Array.isArray(rows) ? rows.filter(r => r && r.document).map(r => r.document) : [];
+                    };
+
+                    const [leagueRes, gwRes, fixRes, predRes, sqRes] = await Promise.allSettled([
+                        fetch(`${base}/leagues/${LEAGUE_ID}${keyQs}`, { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)),
+                        runCollectionQuery('gameweeks'),
+                        runCollectionQuery('fixtures'),
+                        runCollectionQuery('predictions'),
+                        runCollectionQuery('fantasySquads')
+                    ]);
+
+                    let updated = false;
+                    if (leagueRes.status === 'fulfilled' && leagueRes.value?.fields && (force || !initialSnapshotsLoaded.league)) {
+                        cloudLeague = decodeFirestoreRestDoc(leagueRes.value);
+                        updated = true;
+                    }
+                    if (gwRes.status === 'fulfilled' && Array.isArray(gwRes.value) && gwRes.value.length > 0 && (force || !initialSnapshotsLoaded.gameweeks)) {
+                        cloudGameweeks.clear();
+                        gwRes.value.forEach(d => cloudGameweeks.set(d.name.split('/').pop(), decodeFirestoreRestDoc(d)));
+                        updated = true;
+                    }
+                    if (fixRes.status === 'fulfilled' && Array.isArray(fixRes.value) && fixRes.value.length > 0 && (force || !initialSnapshotsLoaded.fixtures)) {
+                        cloudFixtures.clear();
+                        fixRes.value.forEach(d => cloudFixtures.set(d.name.split('/').pop(), decodeFirestoreRestDoc(d)));
+                        updated = true;
+                    }
+                    if (predRes.status === 'fulfilled' && Array.isArray(predRes.value) && (force || !initialSnapshotsLoaded.predictions)) {
+                        if (predRes.value.length > 0 || cloudPredictions.size === 0) {
+                            cloudPredictions.clear();
+                            predRes.value.forEach(d => cloudPredictions.set(d.name.split('/').pop(), decodeFirestoreRestDoc(d)));
+                            updated = true;
+                        }
+                    }
+                    if (sqRes.status === 'fulfilled' && Array.isArray(sqRes.value) && (force || !initialSnapshotsLoaded.fantasySquads)) {
+                        if (sqRes.value.length > 0 || cloudFantasySquads.size === 0) {
+                            cloudFantasySquads.clear();
+                            sqRes.value.forEach(d => cloudFantasySquads.set(d.name.split('/').pop(), decodeFirestoreRestDoc(d)));
+                            updated = true;
+                        }
+                    }
+
+                    if (updated) {
+                        rebuildStateFromCloud();
+                        saveQuickCloudCacheToLocalStorage();
+                    }
+                    return updated;
+                } catch (err) {
+                    console.warn('Firestore REST fast-path skipped:', err?.message || err);
+                    return false;
+                } finally {
+                    restFastHydrateInFlight = null;
+                }
+            })();
+            return restFastHydrateInFlight;
+        }
+
+        let cloudServerFallbackAttempted = false;
+        async function hydrateCloudFromServerFallbackIfNeeded({ force = false } = {}) {
+            if (!db) {
+                return hydrateCloudViaRestFastPath({ force });
+            }
+            if (!force && (cloudServerFallbackAttempted || areAllInitialSnapshotsLoaded())) return;
+            cloudServerFallbackAttempted = true;
+            try {
+                const [leagueRes, gwRes, fixRes, predRes, sqRes, cacheRes] = await Promise.allSettled([
+                    getDocFromServer(doc(db, 'leagues', LEAGUE_ID)),
+                    getDocsFromServer(query(collection(db, 'leagues', LEAGUE_ID, 'gameweeks'), where('isPublicLeague', '==', true))),
+                    getDocsFromServer(query(collection(db, 'leagues', LEAGUE_ID, 'fixtures'), where('isPublicLeague', '==', true))),
+                    getDocsFromServer(query(collection(db, 'leagues', LEAGUE_ID, 'predictions'), where('isPublicLeague', '==', true))),
+                    getDocsFromServer(query(collection(db, 'leagues', LEAGUE_ID, 'fantasySquads'), where('isPublicLeague', '==', true))),
+                    getDocsFromServer(query(collection(db, 'leagues', LEAGUE_ID, 'fplCache'), where('isPublicLeague', '==', true)))
+                ]);
+                let anyLoaded = false;
+                if (leagueRes.status === 'fulfilled') {
+                    initialSnapshotsLoaded.league = true;
+                    if (leagueRes.value.exists()) cloudLeague = leagueRes.value.data();
+                    anyLoaded = true;
+                }
+                if (gwRes.status === 'fulfilled') {
+                    initialSnapshotsLoaded.gameweeks = true;
+                    cloudGameweeks.clear();
+                    gwRes.value.forEach((d) => cloudGameweeks.set(d.id, d.data()));
+                    anyLoaded = true;
+                }
+                if (fixRes.status === 'fulfilled') {
+                    initialSnapshotsLoaded.fixtures = true;
+                    cloudFixtures.clear();
+                    fixRes.value.forEach((d) => cloudFixtures.set(d.id, d.data()));
+                    anyLoaded = true;
+                }
+                if (predRes.status === 'fulfilled') {
+                    initialSnapshotsLoaded.predictions = true;
+                    cloudPredictions.clear();
+                    predRes.value.forEach((d) => cloudPredictions.set(d.id, d.data()));
+                    anyLoaded = true;
+                }
+                if (sqRes.status === 'fulfilled') {
+                    initialSnapshotsLoaded.fantasySquads = true;
+                    cloudFantasySquads.clear();
+                    sqRes.value.forEach((d) => cloudFantasySquads.set(d.id, d.data()));
+                    anyLoaded = true;
+                }
+                if (cacheRes.status === 'fulfilled') {
+                    initialSnapshotsLoaded.fplCache = true;
+                    cloudFplCache.clear();
+                    cacheRes.value.forEach((d) => cloudFplCache.set(d.id, d.data()));
+                    hydrateFromCloudFplCache();
+                }
+                if (anyLoaded) {
+                    rebuildStateFromCloud();
+                } else {
+                    await hydrateCloudViaRestFastPath({ force });
+                }
+            } catch (err) {
+                console.warn('Firestore direct server fallback skipped:', err?.message || err);
+                await hydrateCloudViaRestFastPath({ force });
+            }
+        }
+
         let initialAppVersion = null;
         let lastVersionCheckAt = 0;
+        const VERSION_RELOAD_GUARD_KEY = 'aj_league_last_reload_ts';
 
-        async function checkAppVersionAndAutoReload() {
+        async function forceCacheBustedAppReload(newVersion) {
+            try {
+                const now = Date.now();
+                const lastReload = Number(sessionStorage.getItem(VERSION_RELOAD_GUARD_KEY) || 0);
+                if (now - lastReload < 5000) return;
+                sessionStorage.setItem(VERSION_RELOAD_GUARD_KEY, String(now));
+                if ('serviceWorker' in navigator) {
+                    const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+                    regs.forEach((reg) => {
+                        try {
+                            reg.active?.postMessage({ type: 'CLEAR_CACHES' });
+                            reg.update().catch(() => {});
+                        } catch {}
+                    });
+                }
+                if (typeof caches !== 'undefined' && caches?.keys) {
+                    const keys = await caches.keys().catch(() => []);
+                    await Promise.all(keys.map((k) => caches.delete(k))).catch(() => {});
+                }
+                const targetUrl = new URL(window.location.href);
+                targetUrl.searchParams.set('_v', String(newVersion || now));
+                window.location.replace(targetUrl.toString());
+            } catch {
+                window.location.reload();
+            }
+        }
+
+        async function checkAppVersionAndAutoReload({ force = false } = {}) {
             const nowMs = Date.now();
-            if (nowMs - lastVersionCheckAt < 15000) return;
+            if (!force && nowMs - lastVersionCheckAt < 12000) return false;
             lastVersionCheckAt = nowMs;
             try {
-                const res = await fetch(`/api/version?_=${nowMs}`, { cache: 'no-store', credentials: 'same-origin' });
-                if (!res.ok) return;
+                const res = await fetch(`/api/version?_=${nowMs}`, { cache: 'no-store' });
+                if (!res.ok) return false;
+                const ct = (res.headers.get('content-type') || '').toLowerCase();
+                if (ct.includes('text/html')) return false;
                 const data = await res.json();
-                if (!data?.version) return;
+                if (!data?.version) return false;
+                const serverVer = String(data.version);
                 if (!initialAppVersion) {
-                    initialAppVersion = String(data.version);
-                    return;
+                    initialAppVersion = serverVer;
+                    return false;
                 }
-                if (String(data.version) !== initialAppVersion) {
-                    window.location.reload();
+                if (serverVer !== initialAppVersion) {
+                    await forceCacheBustedAppReload(serverVer);
+                    return true;
                 }
             } catch {
                 // Ignore version probe errors offline
+            }
+            return false;
+        }
+
+        function registerPwaServiceWorker() {
+            try {
+                if ('serviceWorker' in navigator) {
+                    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((reg) => {
+                        reg.update().catch(() => {});
+                    }).catch(() => {});
+                }
+            } catch {}
+        }
+
+        async function manualAppForceRefresh() {
+            const icon = document.getElementById('header-refresh-icon');
+            if (icon) icon.classList.add('fa-spin');
+            try {
+                const reloaded = await checkAppVersionAndAutoReload({ force: true });
+                if (reloaded) return;
+                await Promise.allSettled([
+                    hydratePlScheduleInMemory({ forceRefresh: true }),
+                    syncLiveScoresFromPlApi({ manual: false, gwId: state?.activeGwId, bypassThrottle: true }),
+                    hydrateCloudFromServerFallbackIfNeeded({ force: true })
+                ]);
+                showToast('تم تحديث التطبيق والبيانات');
+            } finally {
+                if (icon) icon.classList.remove('fa-spin');
             }
         }
 
         async function initFirebase() {
             try {
-                const res = await fetch('/firebase-applet-config.json', { cache: 'no-store', credentials: 'same-origin' });
-                if (!res.ok) throw new Error('Failed to load firebase-applet-config.json');
-                const firebaseConfig = await res.json();
+                await loadFirebaseSdk();
+                let firebaseConfig = null;
+                try {
+                    const res = await fetch('/firebase-applet-config.json?_=' + Date.now(), { cache: 'no-store' });
+                    if (res.ok && !(res.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+                        firebaseConfig = await res.json();
+                    }
+                } catch {}
+                if (!firebaseConfig || !firebaseConfig.projectId || !firebaseConfig.firestoreDatabaseId) {
+                    firebaseConfig = FALLBACK_FIREBASE_CONFIG;
+                }
 
                 const app = initializeApp(firebaseConfig);
                 db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
                 auth = getAuth(app);
+
+                if (getRedirectResult) {
+                    getRedirectResult(auth).then((redirRes) => {
+                        if (redirRes?.user) {
+                            currentUser = redirRes.user;
+                            updateAuthButtonUI();
+                            renderAll();
+                            showToast('تم تسجيل دخول المشرف بنجاح');
+                        }
+                    }).catch(() => {});
+                }
 
                 // Validate connection without blocking auth or real-time listeners on slow mobile networks
                 testConnection();
@@ -2306,6 +2732,11 @@
                 });
 
                 attachFirestoreListeners();
+                setTimeout(() => {
+                    if (!areAllInitialSnapshotsLoaded()) {
+                        hydrateCloudFromServerFallbackIfNeeded();
+                    }
+                }, 3500);
             } catch (err) {
                 console.error('Firebase initialization failed:', err);
                 showToast('تعذر تهيئة الاتصال السحابي');
@@ -2408,7 +2839,8 @@
 
         async function refreshLiveDataOnOpen({ forceQuick = false } = {}) {
             const nowMs = Date.now();
-            checkAppVersionAndAutoReload();
+            const reloaded = await checkAppVersionAndAutoReload({ force: forceQuick });
+            if (reloaded) return;
             if (forceQuick || nowMs - lastFullScheduleHydrateAt > 90000) {
                 hydratePlScheduleInMemory({ forceRefresh: false });
             }
@@ -2426,42 +2858,55 @@
             } else {
                 maybeAutoSyncActiveFantasyPoints(nowMs);
             }
+            if (db && !areAllInitialSnapshotsLoaded()) {
+                hydrateCloudFromServerFallbackIfNeeded();
+            }
         }
 
-        document.addEventListener('DOMContentLoaded', () => {
-            updateAuthButtonUI();
-            hydrateQuickPlCacheFromLocalStorage();
-            ensureChronologicalSorting();
-            state.activeGwId = getCurrentUpcomingGwId();
-            populateNewGwSelect();
-            renderAll();
-            startLiveClockAndCountdown();
-            initFirebase();
-            checkAppVersionAndAutoReload();
-            // Instant non-blocking boot: warm RAM cache + fast single-GW live scores & live points in parallel!
-            hydratePlScheduleInMemory({ forceRefresh: false });
-            const initialGwNum = getGwNumberFromId(state.activeGwId);
-            if (initialGwNum) {
-                syncLiveScoresFromPlApi({ manual: false, gwId: state.activeGwId, bypassThrottle: true });
-                ensureFantasyLiveForGw(initialGwNum, { forceRefresh: true }).then(() => {
-                    renderLeaderboard();
-                    renderFantasyTab();
+        let hasBootedApp = false;
+        function bootApp() {
+            if (hasBootedApp) return;
+            hasBootedApp = true;
+            try {
+                updateAuthButtonUI();
+                hydrateQuickPlCacheFromLocalStorage();
+                hydrateQuickCloudCacheFromLocalStorage();
+                ensureChronologicalSorting();
+                state.activeGwId = getCurrentUpcomingGwId();
+                populateNewGwSelect();
+                renderAll();
+                startLiveClockAndCountdown();
+                registerPwaServiceWorker();
+                hydrateCloudViaRestFastPath();
+                initFirebase();
+                checkAppVersionAndAutoReload({ force: true });
+                // Instant non-blocking boot: warm RAM cache + fast single-GW live scores & live points in parallel!
+                hydratePlScheduleInMemory({ forceRefresh: false });
+                const initialGwNum = getGwNumberFromId(state.activeGwId);
+                if (initialGwNum) {
+                    syncLiveScoresFromPlApi({ manual: false, gwId: state.activeGwId, bypassThrottle: true });
+                    ensureFantasyLiveForGw(initialGwNum, { forceRefresh: true }).then(() => {
+                        renderLeaderboard();
+                        renderFantasyTab();
+                    });
+                }
+                document.addEventListener('visibilitychange', () => {
+                    if (document.visibilityState === 'visible') {
+                        refreshLiveDataOnOpen({ forceQuick: true });
+                    }
                 });
-            }
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'visible') {
+                window.addEventListener('focus', () => {
                     refreshLiveDataOnOpen();
-                }
-            });
-            window.addEventListener('focus', () => {
-                refreshLiveDataOnOpen();
-            });
-            window.addEventListener('pageshow', (event) => {
-                if (event.persisted) {
-                    refreshLiveDataOnOpen({ forceQuick: true });
-                }
-            });
-        });
+                });
+                window.addEventListener('pageshow', (event) => {
+                    refreshLiveDataOnOpen({ forceQuick: Boolean(event.persisted) });
+                });
+            } catch (err) {
+                console.error('App boot error:', err);
+            }
+        }
+
+        // Boot trigger is placed at the end of <script type="module"> so all const/let state objects are initialized first.
 
         // Guarantee every Gameweek's fixtures are strictly sorted from earliest kickoff to latest
         function ensureChronologicalSorting() {
@@ -3433,8 +3878,9 @@
                         : `<div class="min-w-[56px] min-h-[42px] shrink-0 px-3 py-1.5 rounded-xl font-extrabold text-xs sm:text-sm tabular-nums flex items-center justify-center ${scoreBadgeClasses}">${scoreText}</div>`;
 
                     if (matchesUiState.compactMode) {
+                        const stillLoadingPredsCompact = !initialSnapshotsLoaded.predictions && cloudPredictions.size === 0;
                         const compactPredsHtml = predictorKeys.length === 0
-                            ? `<div class="text-[11px] text-ios-subtle pt-1.5 border-t border-ios-border/60">لا توجد توقعات مسجلة بعد</div>`
+                            ? `<div class="text-[11px] text-ios-subtle pt-1.5 border-t border-ios-border/60">${stillLoadingPredsCompact ? '<span class="inline-flex items-center gap-1.5 text-pl-cyan"><i class="fa-solid fa-spinner fa-spin text-[10px]"></i><span>جاري تحميل التوقعات...</span></span>' : 'لا توجد توقعات مسجلة بعد'}</div>`
                             : `<div class="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-ios-border/60">
                                 ${predictorKeys.map(pName => {
                                     const p = preds[pName];
@@ -3525,9 +3971,12 @@
                     // Detailed Broadcast Card Mode: Clean hairline prediction rows
                     let predictionsHtml = '';
                     if (predictorKeys.length === 0) {
+                        const stillLoadingPreds = !initialSnapshotsLoaded.predictions && cloudPredictions.size === 0;
                         predictionsHtml = `
                             <div class="rounded-xl bg-ios-bg/60 border border-dashed border-ios-border/80 py-2.5 px-3 text-center text-[11px] text-ios-subtle">
-                                لا توجد توقعات مسجلة لهذه المباراة بعد
+                                ${stillLoadingPreds
+                                    ? '<span class="inline-flex items-center gap-1.5 text-pl-cyan"><i class="fa-solid fa-spinner fa-spin text-[10px]"></i><span>جاري تحميل التوقعات...</span></span>'
+                                    : 'لا توجد توقعات مسجلة لهذه المباراة بعد'}
                             </div>
                         `;
                     } else {
@@ -4764,7 +5213,7 @@
             // Tier 1: Same-origin Node /api/fpl/* proxy (bypass browser HTTP cache + 1 fast retry)
             for (let attempt = 0; attempt < 2; attempt++) {
                 try {
-                    const data = await fetchJsonWithTimeout(localUrl, 12000, { cache: 'no-store', credentials: 'same-origin' });
+                    const data = await fetchJsonWithTimeout(localUrl, 12000, { cache: 'no-store' });
                     if (!isValidPlApiShape(kind, data)) throw new Error('Invalid local FPL payload');
                     const syncedAtMs = Date.now();
                     recordMeta('live', syncedAtMs);
@@ -5061,11 +5510,29 @@
         async function hydratePlScheduleInMemory({ forceRefresh = false } = {}) {
             if (isHydratingSchedule) return;
             isHydratingSchedule = true;
+            let coldFallbackTimer = null;
             try {
+                if (!cachedPlSeasonData?.bootstrap) {
+                    coldFallbackTimer = setTimeout(async () => {
+                        if (cachedPlSeasonData?.bootstrap) return;
+                        try {
+                            const [snapBoot, snapFix] = await Promise.all([
+                                fetchJsonWithTimeout('/data/fpl-bootstrap.json', 4000),
+                                fetchJsonWithTimeout('/data/fpl-fixtures.json', 4000)
+                            ]);
+                            if (!cachedPlSeasonData?.bootstrap && isValidPlApiShape('bootstrap', snapBoot) && isValidPlApiShape('fixtures', snapFix)) {
+                                cachedPlSeasonData = { bootstrap: snapBoot, fixtures: snapFix };
+                                buildPlCatalogFromBootstrap(snapBoot, snapFix);
+                                mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: false });
+                            }
+                        } catch {}
+                    }, 650);
+                }
                 const [bootRes, fixRes] = await Promise.all([
                     fetchPlApiJsonWithMeta('bootstrap', null, { forceRefresh }),
                     fetchPlApiJsonWithMeta('fixtures', null, { forceRefresh })
                 ]);
+                if (coldFallbackTimer) clearTimeout(coldFallbackTimer);
                 const bootstrap = bootRes?.data;
                 const fixtures = fixRes?.data;
                 if (!bootstrap || !Array.isArray(fixtures)) return;
@@ -9603,9 +10070,16 @@
             openFantasyPlayerInfoModal,
             openMatchEventsModal,
             refreshMatchEventsModal,
+            manualAppForceRefresh,
             toggleTheme,
             escapeHtml
         });
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', bootApp);
+        } else {
+            bootApp();
+        }
     </script>
 </body>
 </html>

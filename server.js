@@ -17,10 +17,19 @@ const mimeTypes = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon'
+  '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
 
-const compressibleExts = new Set(['.html', '.js', '.css', '.json', '.svg', '']);
+const compressibleExts = new Set(['.html', '.js', '.css', '.json', '.svg', '.webmanifest', '']);
+
+const NO_CACHE_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
+  'Pragma': 'no-cache',
+  'Expires': '0',
+  'Surrogate-Control': 'no-store',
+  'CDN-Cache-Control': 'no-store'
+};
 
 // In-memory TTL cache, pre-gzipped buffers & in-flight request coalescing for FPL API + static files
 const fplCache = new Map();
@@ -43,6 +52,7 @@ function acceptsGzip(req) {
 
 function sendBufferResponse(req, res, statusCode, headers, rawBuf, gzipBuf = null) {
   const finalHeaders = { ...headers };
+  const isHead = req.method === 'HEAD';
   if (acceptsGzip(req) && rawBuf.length >= 256) {
     try {
       const compressed = gzipBuf || zlib.gzipSync(rawBuf, { level: 6 });
@@ -50,7 +60,7 @@ function sendBufferResponse(req, res, statusCode, headers, rawBuf, gzipBuf = nul
       finalHeaders['Vary'] = 'Accept-Encoding';
       finalHeaders['Content-Length'] = compressed.length;
       res.writeHead(statusCode, finalHeaders);
-      res.end(compressed);
+      res.end(isHead ? undefined : compressed);
       return;
     } catch {
       // Fall back to uncompressed buffer
@@ -58,7 +68,7 @@ function sendBufferResponse(req, res, statusCode, headers, rawBuf, gzipBuf = nul
   }
   finalHeaders['Content-Length'] = rawBuf.length;
   res.writeHead(statusCode, finalHeaders);
-  res.end(rawBuf);
+  res.end(isHead ? undefined : rawBuf);
 }
 
 function compactBootstrapJson(boot) {
@@ -374,20 +384,20 @@ http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === 'GET' && cleanPath === '/api/health') {
+  if ((req.method === 'GET' || req.method === 'HEAD') && cleanPath === '/api/health') {
     const buf = Buffer.from(JSON.stringify({ ok: true, version: getIndexVersionTag(), timestamp: new Date().toISOString() }), 'utf8');
     sendBufferResponse(req, res, 200, {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store'
+      ...NO_CACHE_HEADERS
     }, buf);
     return;
   }
 
-  if (req.method === 'GET' && cleanPath === '/api/version') {
+  if ((req.method === 'GET' || req.method === 'HEAD') && cleanPath === '/api/version') {
     const buf = Buffer.from(JSON.stringify({ version: getIndexVersionTag() }), 'utf8');
     sendBufferResponse(req, res, 200, {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store'
+      ...NO_CACHE_HEADERS
     }, buf);
     return;
   }
@@ -406,7 +416,7 @@ http.createServer(async (req, res) => {
       sendBufferResponse(req, res, 200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'no-store'
+        ...NO_CACHE_HEADERS
       }, rawBuf, gzipBuf);
     } catch {
       res.writeHead(502, {
@@ -449,7 +459,7 @@ http.createServer(async (req, res) => {
       sendBufferResponse(req, res, 200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'no-store'
+        ...NO_CACHE_HEADERS
       }, rawBuf, gzipBuf);
     } catch {
       res.writeHead(502, {
@@ -480,7 +490,7 @@ http.createServer(async (req, res) => {
       sendBufferResponse(req, res, 200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'no-store'
+        ...NO_CACHE_HEADERS
       }, rawBuf, gzipBuf);
     } catch {
       res.writeHead(502, {
@@ -561,9 +571,16 @@ http.createServer(async (req, res) => {
         onMissing();
         return;
       }
-      const headers = { 'Content-Type': mimeTypes[fileExt] || 'application/octet-stream' };
-      if (fileExt === '.html' || fileExt === '.json' || fileExt === '') {
-        headers['Cache-Control'] = 'no-store, no-cache, must-revalidate';
+      const isSw = cleanPath === '/sw.js';
+      const isManifest = cleanPath === '/manifest.json';
+      let contentType = mimeTypes[fileExt] || 'application/octet-stream';
+      if (isManifest) contentType = 'application/manifest+json; charset=utf-8';
+      const headers = { 'Content-Type': contentType };
+      if (fileExt === '.html' || fileExt === '.json' || fileExt === '' || isSw) {
+        Object.assign(headers, NO_CACHE_HEADERS);
+        if (isSw) {
+          headers['Service-Worker-Allowed'] = '/';
+        }
       } else if (['.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico'].includes(fileExt)) {
         headers['Cache-Control'] = 'public, max-age=86400';
       }
@@ -585,7 +602,7 @@ http.createServer(async (req, res) => {
         } else {
           sendBufferResponse(req, res, 200, {
             'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': 'no-store, no-cache, must-revalidate'
+            ...NO_CACHE_HEADERS
           }, entry2.rawBuf, entry2.gzipBuf);
         }
       });
