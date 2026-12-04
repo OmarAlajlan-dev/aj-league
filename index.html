@@ -1191,7 +1191,7 @@
     <!-- ==================== APPLICATION JAVASCRIPT (FIREBASE CLOUD FIRESTORE) ==================== -->
     <script type="module">
         // Dynamically loaded Firebase SDK bindings so UI & PL live feeds boot instantaneously on Safari / iOS Home Screen even if gstatic CDN is slow
-        let initializeApp, getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged;
+        let initializeApp, getAuth, GoogleAuthProvider, browserPopupRedirectResolver, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged;
         let initializeFirestore, getFirestore, doc, collection, query, where, getDocFromServer, getDocsFromServer, setDoc, updateDoc, deleteDoc, writeBatch, onSnapshot, serverTimestamp, Timestamp;
         let firebaseSdkPromise = null;
 
@@ -1218,6 +1218,7 @@
                     initializeApp = appMod.initializeApp;
                     getAuth = authMod.getAuth;
                     GoogleAuthProvider = authMod.GoogleAuthProvider;
+                    browserPopupRedirectResolver = authMod.browserPopupRedirectResolver;
                     signInWithPopup = authMod.signInWithPopup;
                     signInWithRedirect = authMod.signInWithRedirect;
                     getRedirectResult = authMod.getRedirectResult;
@@ -1276,6 +1277,7 @@
 
         let db = null;
         let auth = null;
+        let firebaseInitPromise = null;
         let currentUser = null;
         let cloudLeague = null;
         const cloudGameweeks = new Map();
@@ -1290,6 +1292,7 @@
         let lastQuotaToastAt = 0;
         let lastFullScheduleHydrateAt = 0;
         let isHydratingSchedule = false;
+        let useDirectFplShirtCdn = false;
         const initialSnapshotsLoaded = {
             league: false,
             gameweeks: false,
@@ -1317,6 +1320,151 @@
                 return auth.currentUser.uid;
             }
             return guestActorId;
+        }
+
+        function isFirestoreTransportError(err) {
+            if (!err) return false;
+            const code = String(err.code || '').toLowerCase();
+            const msg = String(err?.message ?? err).toLowerCase();
+            return code === 'unavailable' ||
+                code === 'deadline-exceeded' ||
+                code === 'aborted' ||
+                code === 'internal' ||
+                msg.includes('offline') ||
+                msg.includes('network') ||
+                msg.includes('failed to get document') ||
+                msg.includes('transport') ||
+                msg.includes('unavailable') ||
+                msg.includes('timed out');
+        }
+
+        function encodeFirestoreRestValue(val) {
+            if (val === null || val === undefined) return { nullValue: null };
+            if (typeof val === 'boolean') return { booleanValue: val };
+            if (typeof val === 'number') {
+                if (!Number.isFinite(val)) return { nullValue: null };
+                return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+            }
+            if (typeof val === 'string') return { stringValue: val };
+            if (val instanceof Date) return { timestampValue: val.toISOString() };
+            if (Array.isArray(val)) {
+                return val.length === 0
+                    ? { arrayValue: {} }
+                    : { arrayValue: { values: val.map(encodeFirestoreRestValue) } };
+            }
+            if (typeof val === 'object') {
+                if (typeof val.toDate === 'function') {
+                    return { timestampValue: val.toDate().toISOString() };
+                }
+                const fields = {};
+                Object.entries(val).forEach(([k, v]) => {
+                    if (v !== undefined) {
+                        fields[k] = encodeFirestoreRestValue(v);
+                    }
+                });
+                return Object.keys(fields).length === 0
+                    ? { mapValue: { fields: {} } }
+                    : { mapValue: { fields } };
+            }
+            return { stringValue: String(val) };
+        }
+
+        async function getActiveFirebaseRestConfigAndHeaders(includeAuth = true) {
+            const cfg = FALLBACK_FIREBASE_CONFIG;
+            const headers = { 'Content-Type': 'application/json' };
+            if (includeAuth && auth && auth.currentUser && typeof auth.currentUser.getIdToken === 'function') {
+                try {
+                    const token = await auth.currentUser.getIdToken();
+                    if (token) headers.Authorization = `Bearer ${token}`;
+                } catch {}
+            }
+            return { cfg, headers };
+        }
+
+        async function firestoreRestGetDoc(relativePath) {
+            const { cfg, headers } = await getActiveFirebaseRestConfigAndHeaders(true);
+            const cleanPath = String(relativePath || '').replace(/^\/+/, '');
+            const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents/${cleanPath}?key=${encodeURIComponent(cfg.apiKey)}`;
+            const res = await fetch(url, { method: 'GET', headers, cache: 'no-store' });
+            if (res.status === 404) return null;
+            if (!res.ok) {
+                const txt = await res.text().catch(() => '');
+                const err = new Error(`Firestore REST GET ${res.status}: ${txt.slice(0, 200)}`);
+                if (res.status === 403 || res.status === 401) err.code = 'permission-denied';
+                throw err;
+            }
+            const json = await res.json();
+            return json?.fields ? decodeFirestoreRestDoc(json) : null;
+        }
+
+        async function firestoreRestCommitDocument(relativePath, fieldsObj, { mode = 'create', serverTimestampFields = ['updatedAt'], extraWrites = [] } = {}) {
+            const { cfg, headers } = await getActiveFirebaseRestConfigAndHeaders(true);
+            const baseDocPath = `projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents`;
+            const buildWrite = (pathStr, obj, writeMode, tsFields) => {
+                const cleanPath = String(pathStr || '').replace(/^\/+/, '');
+                const encodedFields = {};
+                Object.entries(obj || {}).forEach(([k, v]) => {
+                    if (v !== undefined) encodedFields[k] = encodeFirestoreRestValue(v);
+                });
+                const write = {
+                    update: {
+                        name: `${baseDocPath}/${cleanPath}`,
+                        fields: encodedFields
+                    }
+                };
+                if (writeMode === 'update') {
+                    write.updateMask = { fieldPaths: Object.keys(encodedFields) };
+                    write.currentDocument = { exists: true };
+                } else if (writeMode === 'create') {
+                    write.currentDocument = { exists: false };
+                }
+                if (Array.isArray(tsFields) && tsFields.length > 0) {
+                    write.updateTransforms = tsFields.map(fp => ({
+                        fieldPath: fp,
+                        setToServerValue: 'REQUEST_TIME'
+                    }));
+                }
+                return write;
+            };
+
+            const writes = [
+                ...(Array.isArray(extraWrites) ? extraWrites.map(w => buildWrite(w.path, w.fields, w.mode || 'create', w.tsFields || ['updatedAt'])) : []),
+                buildWrite(relativePath, fieldsObj, mode, serverTimestampFields)
+            ];
+            const commitUrl = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents:commit?key=${encodeURIComponent(cfg.apiKey)}`;
+            const res = await fetch(commitUrl, {
+                method: 'POST',
+                headers,
+                cache: 'no-store',
+                body: JSON.stringify({ writes })
+            });
+            if (!res.ok) {
+                const txt = await res.text().catch(() => '');
+                const err = new Error(`Firestore REST COMMIT ${res.status}: ${txt.slice(0, 300)}`);
+                const low = txt.toLowerCase();
+                if (res.status === 403 || res.status === 401 || low.includes('permission_denied')) err.code = 'permission-denied';
+                else if (res.status === 404 || low.includes('not_found')) err.code = 'not-found';
+                else if (res.status === 409 || low.includes('already_exists')) err.code = 'already-exists';
+                else if (res.status === 429 || low.includes('resource_exhausted') || low.includes('quota')) err.code = 'resource-exhausted';
+                throw err;
+            }
+            return res.json();
+        }
+
+        async function firestoreRestDeleteDocument(relativePath) {
+            const { cfg, headers } = await getActiveFirebaseRestConfigAndHeaders(true);
+            const cleanPath = String(relativePath || '').replace(/^\/+/, '');
+            const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents/${cleanPath}?key=${encodeURIComponent(cfg.apiKey)}`;
+            const res = await fetch(url, { method: 'DELETE', headers, cache: 'no-store' });
+            if (res.status === 404) return;
+            if (!res.ok) {
+                const txt = await res.text().catch(() => '');
+                const err = new Error(`Firestore REST DELETE ${res.status}: ${txt.slice(0, 300)}`);
+                const low = txt.toLowerCase();
+                if (res.status === 403 || res.status === 401 || low.includes('permission_denied')) err.code = 'permission-denied';
+                else if (res.status === 429 || low.includes('resource_exhausted') || low.includes('quota')) err.code = 'resource-exhausted';
+                throw err;
+            }
         }
 
         function isFirestoreQuotaError(err) {
@@ -1354,11 +1502,8 @@
             showToast(fallbackMsg);
         }
 
-        function handleFirestoreError(error, operationType, path) {
-            if (isFirestoreQuotaError(error)) {
-                markFirestoreQuotaExhausted(path || operationType);
-            }
-            const errInfo = {
+        function buildFirestoreErrorInfo(error, operationType, path) {
+            return {
                 error: error instanceof Error ? error.message : String(error),
                 authInfo: {
                     userId: auth?.currentUser?.uid || null,
@@ -1374,6 +1519,23 @@
                 operationType,
                 path
             };
+        }
+
+        function reportFirestoreUiFailure(error, operationType, path, fallbackMsg = 'تعذر تنفيذ العملية في قاعدة البيانات، حاول مرة أخرى') {
+            if (isFirestoreQuotaError(error)) {
+                markFirestoreQuotaExhausted(path || operationType);
+                return;
+            }
+            const errInfo = buildFirestoreErrorInfo(error, operationType, path);
+            console.error('Firestore Error: ', JSON.stringify(errInfo));
+            showFriendlyFirestoreWriteFailure(error, fallbackMsg);
+        }
+
+        function handleFirestoreError(error, operationType, path) {
+            if (isFirestoreQuotaError(error)) {
+                markFirestoreQuotaExhausted(path || operationType);
+            }
+            const errInfo = buildFirestoreErrorInfo(error, operationType, path);
             console.error('Firestore Error: ', JSON.stringify(errInfo));
             throw new Error(JSON.stringify(errInfo));
         }
@@ -1543,7 +1705,7 @@
                 }
                 return `
                     <span class="${transSizeClasses}">
-                        <img src="${url}" alt="${escapeHtml(teamName)}" loading="lazy" referrerpolicy="no-referrer" class="w-full h-full object-contain team-logo-glow" onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');">
+                        <img src="${url}" alt="${escapeHtml(teamName)}" loading="eager" decoding="sync" referrerpolicy="no-referrer" class="w-full h-full object-contain team-logo-glow" onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');">
                         <i class="fa-solid fa-shield-halved text-pl-mint ${fallbackIconSize} team-logo-glow hidden"></i>
                     </span>
                 `;
@@ -1562,7 +1724,7 @@
             }
             return `
                 <span class="${sizeClasses} bg-white/95 border border-white/20 flex items-center justify-center shrink-0 overflow-hidden">
-                    <img src="${url}" alt="${escapeHtml(teamName)}" loading="lazy" referrerpolicy="no-referrer" class="w-full h-full object-contain" onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');">
+                    <img src="${url}" alt="${escapeHtml(teamName)}" loading="eager" decoding="sync" referrerpolicy="no-referrer" class="w-full h-full object-contain" onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');">
                     <i class="fa-solid fa-shield-halved text-pl-purple ${fallbackIconSize} hidden"></i>
                 </span>
             `;
@@ -1862,37 +2024,68 @@
             }
         }
 
-        async function signInWithGoogle() {
-            if (!auth || !GoogleAuthProvider) {
+        let authSignInInFlight = null;
+
+        function signInWithGoogle() {
+            if (!auth || !GoogleAuthProvider || !signInWithPopup) {
                 showToast('جاري تجهيز الاتصال بجوجل، حاول مرة أخرى بعد لحظة');
-                return null;
+                return Promise.resolve(null);
             }
-            try {
-                const provider = new GoogleAuthProvider();
-                const res = await signInWithPopup(auth, provider);
+            if (authSignInInFlight) {
+                return authSignInInFlight;
+            }
+            const provider = new GoogleAuthProvider();
+            provider.setCustomParameters({ prompt: 'select_account' });
+            // Call signInWithPopup synchronously inside the user tap so Safari preserves popup user activation
+            const popupPromise = browserPopupRedirectResolver
+                ? signInWithPopup(auth, provider, browserPopupRedirectResolver)
+                : signInWithPopup(auth, provider);
+
+            authSignInInFlight = popupPromise.then((res) => {
                 currentUser = res.user;
                 updateAuthButtonUI();
                 renderAll();
                 showToast('تم تسجيل دخول المشرف بنجاح');
                 return res.user;
-            } catch (err) {
+            }).catch(async (err) => {
                 const code = String(err?.code || '').toLowerCase();
-                if (isStandalonePwa() && signInWithRedirect && (code.includes('popup-blocked') || code.includes('operation-not-supported') || code.includes('cancelled-popup-request'))) {
-                    try {
-                        const provider = new GoogleAuthProvider();
-                        await signInWithRedirect(auth, provider);
-                        return null;
-                    } catch (redirErr) {
-                        console.error('Google Redirect Sign-In error:', redirErr);
-                    }
+                if (code.includes('cancelled-popup-request')) {
+                    return null;
                 }
-                console.error('Google Sign-In error:', err);
-                showToast('تعذر تسجيل الدخول عبر قوقل');
+                if (code.includes('popup-closed-by-user') || code.includes('user-cancelled')) {
+                    console.warn('Google Sign-In cancelled by user:', code);
+                    showToast('تم إغلاق نافذة تسجيل الدخول');
+                    return null;
+                }
+                if (code.includes('popup-blocked') || code.includes('operation-not-supported')) {
+                    console.warn('Google Sign-In popup blocked by browser:', code);
+                    if (isStandalonePwa() && signInWithRedirect) {
+                        try {
+                            await signInWithRedirect(auth, provider);
+                            return null;
+                        } catch (redirErr) {
+                            console.warn('Google Redirect Sign-In fallback skipped:', redirErr?.code || redirErr?.message || redirErr);
+                        }
+                    }
+                    showToast('المتصفح حظر نافذة تسجيل الدخول — فعّل السماح بالنوافذ المنبثقة (Pop-ups) ثم حاول مجدداً');
+                    return null;
+                }
+                if (code.includes('unauthorized-domain')) {
+                    console.warn('Google Sign-In unauthorized domain:', window.location.hostname);
+                    showToast('هذا النطاق غير مصرح به لتسجيل الدخول عبر قوقل');
+                    return null;
+                }
+                console.warn('Google Sign-In unavailable:', err?.code || err?.message || err);
+                showToast('تعذر تسجيل الدخول عبر قوقل حالياً');
                 return null;
-            }
+            }).finally(() => {
+                authSignInInFlight = null;
+            });
+
+            return authSignInInFlight;
         }
 
-        async function handleAuthClick() {
+        function handleAuthClick() {
             if (currentUser && currentUser.emailVerified) {
                 openConfirmDialog(
                     'تسجيل الخروج',
@@ -1906,9 +2099,9 @@
                         showToast('تم تسجيل الخروج');
                     }
                 );
-            } else {
-                await signInWithGoogle();
+                return;
             }
+            return signInWithGoogle();
         }
 
         async function ensureCloudReadyForWrite() {
@@ -1917,23 +2110,40 @@
                 return false;
             }
             if (!db) {
-                showToast('جاري الاتصال بقاعدة البيانات، حاول مرة أخرى');
-                return false;
+                if (firebaseInitPromise) {
+                    await Promise.race([firebaseInitPromise, new Promise(r => setTimeout(r, 3500))]);
+                } else {
+                    await Promise.race([initFirebase(), new Promise(r => setTimeout(r, 3500))]);
+                }
             }
             if (!cloudLeague) {
+                if (db) {
+                    try {
+                        const snap = await Promise.race([
+                            getDocFromServer(doc(db, 'leagues', LEAGUE_ID)),
+                            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3500))
+                        ]);
+                        if (snap && snap.exists()) {
+                            cloudLeague = snap.data();
+                            return true;
+                        }
+                    } catch (err) {
+                        console.warn('Server check for league failed, trying REST fallback:', err?.message || err);
+                    }
+                }
                 try {
-                    const snap = await getDocFromServer(doc(db, 'leagues', LEAGUE_ID));
-                    if (snap.exists()) {
-                        cloudLeague = snap.data();
+                    const restLeague = await firestoreRestGetDoc(`leagues/${LEAGUE_ID}`);
+                    if (restLeague) {
+                        cloudLeague = restLeague;
                         return true;
                     }
-                } catch (err) {
-                    console.warn('Server check for league failed:', err);
+                } catch (restErr) {
+                    console.warn('REST check for league failed:', restErr?.message || restErr);
                 }
-                if (isVerifiedAdmin()) {
+                if (isVerifiedAdmin() && db) {
                     await seedCloudFromInitialState();
-                } else {
-                    showToast('الدوري قيد التهيئة من المشرف، حاول مرة أخرى');
+                } else if (!cloudLeague) {
+                    showToast('تعذر الاتصال بالدوري السحابي حالياً، حاول مرة أخرى');
                     return false;
                 }
             }
@@ -2726,62 +2936,77 @@
             }
         }
 
-        async function initFirebase() {
-            try {
-                await loadFirebaseSdk();
-                let firebaseConfig = null;
+        function initFirebase() {
+            if (firebaseInitPromise) return firebaseInitPromise;
+            firebaseInitPromise = (async () => {
                 try {
-                    const res = await fetch('/firebase-applet-config.json?_=' + Date.now(), { cache: 'no-store' });
-                    if (res.ok && !(res.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
-                        firebaseConfig = await res.json();
-                    }
-                } catch {}
-                if (!firebaseConfig || !firebaseConfig.projectId || !firebaseConfig.firestoreDatabaseId) {
-                    firebaseConfig = FALLBACK_FIREBASE_CONFIG;
-                }
-
-                const app = initializeApp(firebaseConfig);
-                db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-                auth = getAuth(app);
-
-                if (getRedirectResult) {
-                    getRedirectResult(auth).then((redirRes) => {
-                        if (redirRes?.user) {
-                            currentUser = redirRes.user;
-                            updateAuthButtonUI();
-                            renderAll();
-                            showToast('تم تسجيل دخول المشرف بنجاح');
+                    await loadFirebaseSdk();
+                    let firebaseConfig = null;
+                    try {
+                        const res = await fetch('/firebase-applet-config.json?_=' + Date.now(), { cache: 'no-store' });
+                        if (res.ok && !(res.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+                            firebaseConfig = await res.json();
                         }
-                    }).catch(() => {});
-                }
+                    } catch {}
+                    if (!firebaseConfig || !firebaseConfig.projectId || !firebaseConfig.firestoreDatabaseId) {
+                        firebaseConfig = FALLBACK_FIREBASE_CONFIG;
+                    }
 
-                // Validate connection without blocking auth or real-time listeners on slow mobile networks
-                testConnection();
+                    const app = initializeApp(firebaseConfig);
+                    try {
+                        db = initializeFirestore
+                            ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, firebaseConfig.firestoreDatabaseId)
+                            : getFirestore(app, firebaseConfig.firestoreDatabaseId);
+                    } catch {
+                        db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+                    }
+                    auth = getAuth(app);
 
-                onAuthStateChanged(auth, (user) => {
-                    currentUser = user;
-                    updateAuthButtonUI();
-                    renderAll();
-                    if (isVerifiedAdmin() && !firestoreQuotaExhausted) {
-                        if (initialSnapshotsLoaded.league && !cloudLeague) {
-                            seedCloudFromInitialState().catch(console.error);
-                        } else if (areAllInitialSnapshotsLoaded() && cloudLeague) {
-                            maybeTriggerAdminSeasonSync();
-                            maybeSyncAdminFantasyLockedPoints();
+                    // Pre-warm Firebase Auth popup iframe resolver so Safari clicks open the popup without async delay
+                    try {
+                        browserPopupRedirectResolver?._initialize?.(auth)?.catch?.(() => {});
+                    } catch {}
+
+                    if (getRedirectResult) {
+                        getRedirectResult(auth).then((redirRes) => {
+                            if (redirRes?.user) {
+                                currentUser = redirRes.user;
+                                updateAuthButtonUI();
+                                renderAll();
+                                showToast('تم تسجيل دخول المشرف بنجاح');
+                            }
+                        }).catch(() => {});
+                    }
+
+                    // Validate connection without blocking auth or real-time listeners on slow mobile networks
+                    testConnection();
+
+                    onAuthStateChanged(auth, (user) => {
+                        currentUser = user;
+                        updateAuthButtonUI();
+                        renderAll();
+                        if (isVerifiedAdmin() && !firestoreQuotaExhausted) {
+                            if (initialSnapshotsLoaded.league && !cloudLeague) {
+                                seedCloudFromInitialState().catch(console.error);
+                            } else if (areAllInitialSnapshotsLoaded() && cloudLeague) {
+                                maybeTriggerAdminSeasonSync();
+                                maybeSyncAdminFantasyLockedPoints();
+                            }
                         }
-                    }
-                });
+                    });
 
-                attachFirestoreListeners();
-                setTimeout(() => {
-                    if (!areAllInitialSnapshotsLoaded()) {
-                        hydrateCloudFromServerFallbackIfNeeded();
-                    }
-                }, 3500);
-            } catch (err) {
-                console.error('Firebase initialization failed:', err);
-                showToast('تعذر تهيئة الاتصال السحابي');
-            }
+                    attachFirestoreListeners();
+                    setTimeout(() => {
+                        if (!areAllInitialSnapshotsLoaded()) {
+                            hydrateCloudFromServerFallbackIfNeeded();
+                        }
+                    }, 3500);
+                } catch (err) {
+                    console.error('Firebase initialization failed:', err);
+                    showToast('تعذر تهيئة الاتصال السحابي المباشر، تم تفعيل وضع التوافق السريع');
+                }
+            })();
+            return firebaseInitPromise;
         }
 
         function saveQuickPlCacheToLocalStorage() {
@@ -3689,9 +3914,13 @@
         function renderMatchToolbarAndFilters() {
             const compactBtn = document.getElementById('btn-toggle-compact-matches');
             if (compactBtn) {
-                compactBtn.innerHTML = matchesUiState.compactMode
-                    ? '<i class="fa-solid fa-expand text-pl-mint"></i><span>عرض مفصل</span>'
-                    : '<i class="fa-solid fa-compress text-pl-cyan"></i><span>عرض مضغوط</span>';
+                const modeKey = String(Boolean(matchesUiState.compactMode));
+                if (compactBtn.dataset.compactMode !== modeKey) {
+                    compactBtn.dataset.compactMode = modeKey;
+                    compactBtn.innerHTML = matchesUiState.compactMode
+                        ? '<i class="fa-solid fa-expand text-pl-mint"></i><span>عرض مفصل</span>'
+                        : '<i class="fa-solid fa-compress text-pl-cyan"></i><span>عرض مضغوط</span>';
+                }
             }
         }
 
@@ -3873,9 +4102,23 @@
                 if (!container) return;
                 const fixtures = state.fixturesByGw[state.activeGwId] || [];
 
+                const applyFixturesHtmlIfChanged = (nextHtml) => {
+                    const activeEl = document.activeElement;
+                    const activeInsideDrawer = Boolean(
+                        inlinePredState.matchId &&
+                        activeEl &&
+                        container.contains(activeEl) &&
+                        (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')
+                    );
+                    if (container.dataset.lastHtml !== nextHtml && !activeInsideDrawer) {
+                        container.innerHTML = nextHtml;
+                        container.dataset.lastHtml = nextHtml;
+                    }
+                };
+
                 if (fixtures.length === 0) {
                     if (!areAllInitialSnapshotsLoaded()) {
-                        container.innerHTML = Array.from({ length: 4 }).map(() => `
+                        const skeletonHtml = Array.from({ length: 4 }).map(() => `
                             <div class="broadcast-card rounded-2xl p-4 space-y-3 skeleton-pulse">
                                 <div class="flex justify-between"><span class="h-3 w-10 rounded bg-ios-border"></span><span class="h-3 w-24 rounded bg-ios-border"></span></div>
                                 <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-3 py-2">
@@ -3885,14 +4128,16 @@
                                 </div>
                             </div>
                         `).join('');
+                        applyFixturesHtmlIfChanged(skeletonHtml);
                         return;
                     }
-                    container.innerHTML = `
+                    const emptyHtml = `
                         <div class="lg:col-span-2 broadcast-card rounded-2xl p-8 text-center space-y-2">
                             <i class="fa-regular fa-calendar-xmark text-2xl text-ios-subtle"></i>
                             <p class="text-xs text-ios-subtle">لا توجد مباريات مضافة في هذه الجولة.</p>
                         </div>
                     `;
+                    applyFixturesHtmlIfChanged(emptyHtml);
                     return;
                 }
 
@@ -3906,7 +4151,7 @@
                 const adminActive = isVerifiedAdmin();
                 const gwEditable = canEditPredictionsForGw(state.activeGwId);
 
-                container.innerHTML = indexedFixtures.map(({ match, originalIndex, lifecycle }) => {
+                const nextHtml = indexedFixtures.map(({ match, originalIndex, lifecycle }) => {
                     const dt = formatArabicFixtureDateTime(match.kickoffISO);
                     const hasActual = match.actualA !== null && match.actualB !== null;
                     const liveMeta = liveMatchMeta.get(match.id);
@@ -4153,6 +4398,7 @@
                         </article>
                     `;
                 }).join('');
+                applyFixturesHtmlIfChanged(nextHtml);
             });
         }
 
@@ -4190,26 +4436,58 @@
                 showToast('يرجى إدخال اسم المتوقع');
                 return;
             }
-            if (state.predictors.includes(name)) {
+            const baseList = Array.isArray(cloudLeague?.predictors) && cloudLeague.predictors.length > 0
+                ? cloudLeague.predictors
+                : (state.predictors || []);
+            if (baseList.includes(name) || state.predictors.includes(name)) {
                 showToast(`المتوقع "${name}" موجود مسبقاً`);
                 return;
             }
-            if (state.predictors.length >= 30) {
+            if (baseList.length >= 30) {
                 showToast('الحد الأقصى للمتوقعين هو 30');
                 return;
             }
 
-            const nextPredictors = [...state.predictors, name];
+            const nextPredictors = [...new Set([...baseList, name])].slice(0, 30);
             const leaguePath = `leagues/${LEAGUE_ID}`;
             try {
-                await updateDoc(doc(db, 'leagues', LEAGUE_ID), {
-                    predictors: nextPredictors,
-                    updatedAt: serverTimestamp()
-                });
+                if (db) {
+                    try {
+                        await updateDoc(doc(db, 'leagues', LEAGUE_ID), {
+                            predictors: nextPredictors,
+                            updatedAt: serverTimestamp()
+                        });
+                    } catch (sdkErr) {
+                        if (isFirestoreTransportError(sdkErr)) {
+                            await firestoreRestCommitDocument(leaguePath, { predictors: nextPredictors }, {
+                                mode: 'update',
+                                serverTimestampFields: ['updatedAt']
+                            });
+                        } else {
+                            throw sdkErr;
+                        }
+                    }
+                } else {
+                    await firestoreRestCommitDocument(leaguePath, { predictors: nextPredictors }, {
+                        mode: 'update',
+                        serverTimestampFields: ['updatedAt']
+                    });
+                }
+
+                if (cloudLeague) {
+                    cloudLeague.predictors = nextPredictors;
+                }
+                state.predictors = nextPredictors;
+                if (!pinnedPredictor) {
+                    savePinnedPredictor(name, { silent: true });
+                }
+                saveQuickCloudCacheToLocalStorage();
+                renderAll();
                 closeModal('modal-new-predictor');
                 showToast(`تمت إضافة المتوقع ${name}`);
             } catch (err) {
-                handleFirestoreError(err, OperationType.UPDATE, leaguePath);
+                showFriendlyFirestoreWriteFailure(err, 'تعذر إضافة المتوقع في السحابة، حاول مرة أخرى');
+                console.error('saveNewPredictorForm error:', err);
             }
         }
 
@@ -4228,15 +4506,36 @@
 
             const leaguePath = `leagues/${LEAGUE_ID}`;
             try {
-                await updateDoc(doc(db, 'leagues', LEAGUE_ID), {
-                    predictors: nextPredictors,
-                    updatedAt: serverTimestamp()
-                });
+                if (db) {
+                    try {
+                        await updateDoc(doc(db, 'leagues', LEAGUE_ID), {
+                            predictors: nextPredictors,
+                            updatedAt: serverTimestamp()
+                        });
+                    } catch (sdkErr) {
+                        if (isFirestoreTransportError(sdkErr)) {
+                            await firestoreRestCommitDocument(leaguePath, { predictors: nextPredictors }, {
+                                mode: 'update',
+                                serverTimestampFields: ['updatedAt']
+                            });
+                        } else {
+                            throw sdkErr;
+                        }
+                    }
+                } else {
+                    await firestoreRestCommitDocument(leaguePath, { predictors: nextPredictors }, {
+                        mode: 'update',
+                        serverTimestampFields: ['updatedAt']
+                    });
+                }
+                if (cloudLeague) cloudLeague.predictors = nextPredictors;
                 state.predictors = nextPredictors;
+                saveQuickCloudCacheToLocalStorage();
+                renderAll();
                 renderCurrentPredictorsList();
                 showToast(`تم حذف المتوقع ${name}`);
             } catch (err) {
-                handleFirestoreError(err, OperationType.UPDATE, leaguePath);
+                reportFirestoreUiFailure(err, OperationType.UPDATE, leaguePath, 'تعذر حذف المتوقع في السحابة، حاول مرة أخرى');
             }
         }
 
@@ -4357,59 +4656,228 @@
             }
         }
 
+        async function resolveCanonicalFixtureIdForMutation(match, gwId) {
+            if (!match || !gwId) return match?.id || null;
+            if (cloudFixtures.has(match.id)) return match.id;
+            const pairKey = `${normalizeClubMatchKey(match.teamA)}__${normalizeClubMatchKey(match.teamB)}`;
+            for (const [fId, fData] of cloudFixtures.entries()) {
+                if (fData.gwId === gwId) {
+                    const cKey = `${normalizeClubMatchKey(fData.teamA)}__${normalizeClubMatchKey(fData.teamB)}`;
+                    if (cKey === pairKey) return fId;
+                }
+            }
+            await hydrateCloudViaRestFastPath({ force: true });
+            if (cloudFixtures.has(match.id)) return match.id;
+            for (const [fId, fData] of cloudFixtures.entries()) {
+                if (fData.gwId === gwId) {
+                    const cKey = `${normalizeClubMatchKey(fData.teamA)}__${normalizeClubMatchKey(fData.teamB)}`;
+                    if (cKey === pairKey) return fId;
+                }
+            }
+            if (isVerifiedAdmin() && db) {
+                const gwNum = getGwNumberFromId(gwId) || 1;
+                const gwRef = doc(db, 'leagues', LEAGUE_ID, 'gameweeks', gwId);
+                const gwSnap = await getDocFromServer(gwRef).catch(() => null);
+                const uid = getActorUid();
+                if (!gwSnap || !gwSnap.exists()) {
+                    const gwObj = (state.gameweeks || []).find(g => g.id === gwId);
+                    await setDoc(gwRef, {
+                        number: gwNum,
+                        name: (gwObj?.name || GW_ARABIC_NAMES[gwNum] || `الجولة ${gwNum}`).slice(0, 60),
+                        isPublicLeague: true,
+                        createdByUid: uid,
+                        createdAt: serverTimestamp(),
+                        updatedAt: serverTimestamp()
+                    });
+                }
+                const fRef = doc(db, 'leagues', LEAGUE_ID, 'fixtures', match.id);
+                const fSnap = await getDocFromServer(fRef).catch(() => null);
+                if (!fSnap || !fSnap.exists()) {
+                    await setDoc(fRef, {
+                        gwId,
+                        kickoffISO: String(match.kickoffISO || new Date().toISOString()).slice(0, 40),
+                        orderIndex: Math.max(1, Math.min(20, Math.round(Number(match.orderIndex) || 1))),
+                        teamA: String(match.teamA || '').slice(0, 60),
+                        teamB: String(match.teamB || '').slice(0, 60),
+                        actualA: match.actualA ?? null,
+                        actualB: match.actualB ?? null,
+                        isPublicLeague: true,
+                        updatedByUid: uid,
+                        createdAt: serverTimestamp(),
+                        updatedAt: serverTimestamp()
+                    });
+                }
+                return match.id;
+            }
+            return null;
+        }
+
         async function persistPredictionMutation({ matchId, predictor, addedNewPredictor = false, scoreA, scoreB, note }) {
             const fixtures = state.fixturesByGw[state.activeGwId] || [];
             const match = fixtures.find(m => m.id === matchId);
             if (!match) return false;
 
-            const cleanScoreA = Math.max(0, Math.min(20, parseInt(scoreA, 10) || 0));
-            const cleanScoreB = Math.max(0, Math.min(20, parseInt(scoreB, 10) || 0));
+            const canonicalFixtureId = await resolveCanonicalFixtureIdForMutation(match, state.activeGwId);
+            if (!canonicalFixtureId) {
+                showToast('جاري مزامنة جدول المباريات من السحابة، حاول مرة أخرى بعد لحظة');
+                return false;
+            }
+            if (match.id !== canonicalFixtureId) {
+                if (inlinePredState.matchId === match.id) {
+                    inlinePredState.matchId = canonicalFixtureId;
+                }
+                match.id = canonicalFixtureId;
+            }
+
+            const cleanScoreA = Math.max(0, Math.min(20, Math.round(parseInt(scoreA, 10) || 0)));
+            const cleanScoreB = Math.max(0, Math.min(20, Math.round(parseInt(scoreB, 10) || 0)));
             const cleanNote = String(note || '').trim().slice(0, 500);
             const winnerLabel = computeWinnerLabel(cleanScoreA, cleanScoreB, match.teamA, match.teamB).slice(0, 60);
-            const predId = makePredictionDocId(match.id, predictor);
+            const predId = makePredictionDocId(canonicalFixtureId, predictor);
             const predPath = `leagues/${LEAGUE_ID}/predictions/${predId}`;
-            const predRef = doc(db, 'leagues', LEAGUE_ID, 'predictions', predId);
             const actorUid = getActorUid();
 
+            const updateFields = {
+                scoreA: cleanScoreA,
+                scoreB: cleanScoreB,
+                winnerLabel,
+                note: cleanNote,
+                authorUid: actorUid
+            };
+            const createFields = {
+                gwId: state.activeGwId,
+                fixtureId: canonicalFixtureId,
+                predictorName: predictor,
+                ...updateFields,
+                isPublicLeague: true
+            };
+
+            const checkServerPredictionExists = async () => {
+                if (db) {
+                    try {
+                        const snap = await Promise.race([
+                            getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'predictions', predId)),
+                            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
+                        ]);
+                        if (snap) return snap.exists();
+                    } catch {}
+                }
+                try {
+                    const restDoc = await firestoreRestGetDoc(predPath);
+                    if (restDoc) {
+                        cloudPredictions.set(predId, restDoc);
+                        return true;
+                    }
+                    return false;
+                } catch {
+                    return cloudPredictions.has(predId);
+                }
+            };
+
+            const executePredWrite = async (isUpdate) => {
+                if (db) {
+                    const predRef = doc(db, 'leagues', LEAGUE_ID, 'predictions', predId);
+                    try {
+                        if (isUpdate) {
+                            await updateDoc(predRef, {
+                                ...updateFields,
+                                updatedAt: serverTimestamp()
+                            });
+                        } else {
+                            await setDoc(predRef, {
+                                ...createFields,
+                                createdAt: serverTimestamp(),
+                                updatedAt: serverTimestamp()
+                            });
+                        }
+                        return;
+                    } catch (sdkErr) {
+                        if (!isFirestoreTransportError(sdkErr)) {
+                            throw sdkErr;
+                        }
+                    }
+                }
+                await firestoreRestCommitDocument(predPath, isUpdate ? updateFields : createFields, {
+                    mode: isUpdate ? 'update' : 'create',
+                    serverTimestampFields: isUpdate ? ['updatedAt'] : ['createdAt', 'updatedAt']
+                });
+            };
+
+            let attemptedUpdate = cloudPredictions.has(predId);
             try {
                 if (addedNewPredictor) {
-                    await updateDoc(doc(db, 'leagues', LEAGUE_ID), {
-                        predictors: [...state.predictors, predictor],
-                        updatedAt: serverTimestamp()
-                    });
+                    const basePredictors = Array.isArray(cloudLeague?.predictors) && cloudLeague.predictors.length > 0
+                        ? cloudLeague.predictors
+                        : (state.predictors || []);
+                    const nextPredictors = [...new Set([...basePredictors, predictor])].slice(0, 30);
+                    const leaguePath = `leagues/${LEAGUE_ID}`;
+                    if (db) {
+                        try {
+                            await updateDoc(doc(db, 'leagues', LEAGUE_ID), {
+                                predictors: nextPredictors,
+                                updatedAt: serverTimestamp()
+                            });
+                        } catch (sdkErr) {
+                            if (isFirestoreTransportError(sdkErr)) {
+                                await firestoreRestCommitDocument(leaguePath, { predictors: nextPredictors }, {
+                                    mode: 'update',
+                                    serverTimestampFields: ['updatedAt']
+                                });
+                            } else {
+                                throw sdkErr;
+                            }
+                        }
+                    } else {
+                        await firestoreRestCommitDocument(leaguePath, { predictors: nextPredictors }, {
+                            mode: 'update',
+                            serverTimestampFields: ['updatedAt']
+                        });
+                    }
+                    if (cloudLeague) cloudLeague.predictors = nextPredictors;
+                    state.predictors = nextPredictors;
                 }
 
-                if (cloudPredictions.has(predId)) {
-                    await updateDoc(predRef, {
-                        scoreA: cleanScoreA,
-                        scoreB: cleanScoreB,
-                        winnerLabel,
-                        note: cleanNote,
-                        authorUid: actorUid,
-                        updatedAt: serverTimestamp()
-                    });
-                } else {
-                    await setDoc(predRef, {
-                        gwId: state.activeGwId,
-                        fixtureId: match.id,
-                        predictorName: predictor,
-                        scoreA: cleanScoreA,
-                        scoreB: cleanScoreB,
-                        winnerLabel,
-                        note: cleanNote,
-                        isPublicLeague: true,
-                        authorUid: actorUid,
-                        createdAt: serverTimestamp(),
-                        updatedAt: serverTimestamp()
-                    });
+                if (!attemptedUpdate) {
+                    attemptedUpdate = await checkServerPredictionExists();
                 }
+
+                try {
+                    await executePredWrite(attemptedUpdate);
+                } catch (writeErr) {
+                    const code = String(writeErr?.code || '').toLowerCase();
+                    if (attemptedUpdate && (code === 'not-found' || String(writeErr?.message || '').toLowerCase().includes('no document to update'))) {
+                        attemptedUpdate = false;
+                        await executePredWrite(false);
+                    } else if (!attemptedUpdate && (code === 'already-exists' || code === 'permission-denied')) {
+                        const existsNow = await checkServerPredictionExists();
+                        if (existsNow) {
+                            attemptedUpdate = true;
+                            await executePredWrite(true);
+                        } else {
+                            throw writeErr;
+                        }
+                    } else {
+                        throw writeErr;
+                    }
+                }
+
+                cloudPredictions.set(predId, { ...createFields });
+                if (!match.predictions) match.predictions = {};
+                match.predictions[predictor] = {
+                    scoreA: cleanScoreA,
+                    scoreB: cleanScoreB,
+                    winnerLabel,
+                    note: cleanNote
+                };
                 if (!pinnedPredictor && state.predictors.includes(predictor)) {
                     savePinnedPredictor(predictor, { silent: true });
                 }
+                rebuildStateFromCloud();
+                saveQuickCloudCacheToLocalStorage();
                 return true;
             } catch (err) {
                 showFriendlyFirestoreWriteFailure(err, 'تعذر حفظ التوقع في السحابة، حاول مرة أخرى');
-                handleFirestoreError(err, cloudPredictions.has(predId) ? OperationType.UPDATE : OperationType.CREATE, predPath);
+                console.error('persistPredictionMutation error:', err);
                 return false;
             }
         }
@@ -4456,13 +4924,26 @@
             const predId = makePredictionDocId(matchId, predictor);
             const predPath = `leagues/${LEAGUE_ID}/predictions/${predId}`;
             try {
-                await deleteDoc(doc(db, 'leagues', LEAGUE_ID, 'predictions', predId));
+                if (db) {
+                    try {
+                        await deleteDoc(doc(db, 'leagues', LEAGUE_ID, 'predictions', predId));
+                    } catch (sdkErr) {
+                        if (isFirestoreTransportError(sdkErr)) {
+                            await firestoreRestDeleteDocument(predPath);
+                        } else {
+                            throw sdkErr;
+                        }
+                    }
+                } else {
+                    await firestoreRestDeleteDocument(predPath);
+                }
+                cloudPredictions.delete(predId);
                 inlinePredState.matchId = null;
-                renderMatchToolbarAndFilters();
-                renderFixturesList();
+                rebuildStateFromCloud();
+                saveQuickCloudCacheToLocalStorage();
                 showToast(`تم حذف توقع ${predictor}`);
             } catch (err) {
-                handleFirestoreError(err, OperationType.DELETE, predPath);
+                reportFirestoreUiFailure(err, OperationType.DELETE, predPath, 'تعذر حذف التوقع من السحابة، حاول مرة أخرى');
             }
         }
 
@@ -4525,11 +5006,26 @@
             const predPath = `leagues/${LEAGUE_ID}/predictions/${predId}`;
 
             try {
-                await deleteDoc(doc(db, 'leagues', LEAGUE_ID, 'predictions', predId));
+                if (db) {
+                    try {
+                        await deleteDoc(doc(db, 'leagues', LEAGUE_ID, 'predictions', predId));
+                    } catch (sdkErr) {
+                        if (isFirestoreTransportError(sdkErr)) {
+                            await firestoreRestDeleteDocument(predPath);
+                        } else {
+                            throw sdkErr;
+                        }
+                    }
+                } else {
+                    await firestoreRestDeleteDocument(predPath);
+                }
+                cloudPredictions.delete(predId);
+                rebuildStateFromCloud();
+                saveQuickCloudCacheToLocalStorage();
                 closeModal('modal-prediction');
                 showToast(`تم حذف توقع ${predictor}`);
             } catch (err) {
-                handleFirestoreError(err, OperationType.DELETE, predPath);
+                reportFirestoreUiFailure(err, OperationType.DELETE, predPath, 'تعذر حذف التوقع من السحابة، حاول مرة أخرى');
             }
         }
 
@@ -4581,17 +5077,43 @@
             const scoreB = Math.max(0, Math.min(20, parseInt(document.getElementById('result-score-b').value, 10) || 0));
 
             const fixturePath = `leagues/${LEAGUE_ID}/fixtures/${matchId}`;
+            const resultFields = {
+                actualA: scoreA,
+                actualB: scoreB,
+                updatedByUid: getActorUid()
+            };
             try {
-                await updateDoc(doc(db, 'leagues', LEAGUE_ID, 'fixtures', matchId), {
-                    actualA: scoreA,
-                    actualB: scoreB,
-                    updatedByUid: getActorUid(),
-                    updatedAt: serverTimestamp()
-                });
+                if (db) {
+                    try {
+                        await updateDoc(doc(db, 'leagues', LEAGUE_ID, 'fixtures', matchId), {
+                            ...resultFields,
+                            updatedAt: serverTimestamp()
+                        });
+                    } catch (sdkErr) {
+                        if (isFirestoreTransportError(sdkErr)) {
+                            await firestoreRestCommitDocument(fixturePath, resultFields, {
+                                mode: 'update',
+                                serverTimestampFields: ['updatedAt']
+                            });
+                        } else {
+                            throw sdkErr;
+                        }
+                    }
+                } else {
+                    await firestoreRestCommitDocument(fixturePath, resultFields, {
+                        mode: 'update',
+                        serverTimestampFields: ['updatedAt']
+                    });
+                }
+                if (cloudFixtures.has(matchId)) {
+                    cloudFixtures.set(matchId, { ...cloudFixtures.get(matchId), ...resultFields });
+                    rebuildStateFromCloud();
+                    saveQuickCloudCacheToLocalStorage();
+                }
                 closeModal('modal-result');
                 showToast('تم اعتماد النتيجة وتحديث الترتيب');
             } catch (err) {
-                handleFirestoreError(err, OperationType.UPDATE, fixturePath);
+                reportFirestoreUiFailure(err, OperationType.UPDATE, fixturePath, 'تعذر حفظ النتيجة في السحابة، حاول مرة أخرى');
             }
         }
 
@@ -4604,17 +5126,43 @@
 
             const matchId = document.getElementById('result-match-id').value;
             const fixturePath = `leagues/${LEAGUE_ID}/fixtures/${matchId}`;
+            const clearFields = {
+                actualA: null,
+                actualB: null,
+                updatedByUid: getActorUid()
+            };
             try {
-                await updateDoc(doc(db, 'leagues', LEAGUE_ID, 'fixtures', matchId), {
-                    actualA: null,
-                    actualB: null,
-                    updatedByUid: getActorUid(),
-                    updatedAt: serverTimestamp()
-                });
+                if (db) {
+                    try {
+                        await updateDoc(doc(db, 'leagues', LEAGUE_ID, 'fixtures', matchId), {
+                            ...clearFields,
+                            updatedAt: serverTimestamp()
+                        });
+                    } catch (sdkErr) {
+                        if (isFirestoreTransportError(sdkErr)) {
+                            await firestoreRestCommitDocument(fixturePath, clearFields, {
+                                mode: 'update',
+                                serverTimestampFields: ['updatedAt']
+                            });
+                        } else {
+                            throw sdkErr;
+                        }
+                    }
+                } else {
+                    await firestoreRestCommitDocument(fixturePath, clearFields, {
+                        mode: 'update',
+                        serverTimestampFields: ['updatedAt']
+                    });
+                }
+                if (cloudFixtures.has(matchId)) {
+                    cloudFixtures.set(matchId, { ...cloudFixtures.get(matchId), ...clearFields });
+                    rebuildStateFromCloud();
+                    saveQuickCloudCacheToLocalStorage();
+                }
                 closeModal('modal-result');
                 showToast('تم مسح النتيجة النهائية');
             } catch (err) {
-                handleFirestoreError(err, OperationType.UPDATE, fixturePath);
+                reportFirestoreUiFailure(err, OperationType.UPDATE, fixturePath, 'تعذر مسح النتيجة من السحابة، حاول مرة أخرى');
             }
         }
 
@@ -4691,7 +5239,11 @@
             });
 
             if (ranked.length === 0) {
-                container.innerHTML = `<p class="text-center text-xs text-ios-subtle py-4">لا يوجد مشاركون مسجلون بعد.</p>`;
+                const emptyHtml = `<p class="text-center text-xs text-ios-subtle py-4">لا يوجد مشاركون مسجلون بعد.</p>`;
+                if (container.dataset.lastHtml !== emptyHtml) {
+                    container.innerHTML = emptyHtml;
+                    container.dataset.lastHtml = emptyHtml;
+                }
                 return;
             }
 
@@ -4755,10 +5307,11 @@
             };
 
             const hasActiveScoring = ranked.some(r => r.points > 0);
+            let nextLeaderboardHtml = '';
             if (hasActiveScoring && ranked.length >= 3) {
                 const top3 = ranked.slice(0, 3);
                 const rest = ranked.slice(3);
-                container.innerHTML = `
+                nextLeaderboardHtml = `
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                         ${top3.map((row, idx) => renderStandingsCard(row, idx, true)).join('')}
                     </div>
@@ -4769,11 +5322,15 @@
                     ` : ''}
                 `;
             } else {
-                container.innerHTML = `
+                nextLeaderboardHtml = `
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                         ${ranked.map((row, idx) => renderStandingsCard(row, idx, false)).join('')}
                     </div>
                 `;
+            }
+            if (container.dataset.lastHtml !== nextLeaderboardHtml) {
+                container.innerHTML = nextLeaderboardHtml;
+                container.dataset.lastHtml = nextLeaderboardHtml;
             }
             });
         }
@@ -4799,7 +5356,7 @@
                         updatedAt: serverTimestamp()
                     });
                 } catch (err) {
-                    handleFirestoreError(err, OperationType.UPDATE, `leagues/${LEAGUE_ID}`);
+                    reportFirestoreUiFailure(err, OperationType.UPDATE, `leagues/${LEAGUE_ID}`, 'تعذر حفظ تفضيل الأرقام في السحابة');
                 }
             }
         }
@@ -4815,7 +5372,7 @@
                         updatedAt: serverTimestamp()
                     });
                 } catch (err) {
-                    handleFirestoreError(err, OperationType.UPDATE, `leagues/${LEAGUE_ID}`);
+                    reportFirestoreUiFailure(err, OperationType.UPDATE, `leagues/${LEAGUE_ID}`, 'تعذر حفظ تفضيل الأوقات في السحابة');
                 }
             }
         }
@@ -5240,6 +5797,11 @@
             });
 
             if (changed) {
+                const gwIds = new Set((state.gameweeks || []).map(g => g.id));
+                const upcomingGwId = getCurrentUpcomingGwId(Date.now(), state.gameweeks, state.fixturesByGw);
+                if (!userManuallySelectedGw && gwIds.has(upcomingGwId)) {
+                    state.activeGwId = upcomingGwId;
+                }
                 saveQuickPlCacheToLocalStorage();
                 renderAll();
                 maybeSyncAdminFantasyLockedPoints();
@@ -5261,12 +5823,16 @@
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const ct = (res.headers.get('content-type') || '').toLowerCase();
                 if (ct.includes('text/html')) {
-                    throw new Error('Unexpected HTML response instead of JSON');
+                    const err = new Error('Unexpected HTML response instead of JSON');
+                    err.isHtmlFallback = true;
+                    throw err;
                 }
                 const text = await res.text();
                 const trimmed = text.trim();
                 if (!trimmed || trimmed.startsWith('<')) {
-                    throw new Error('Unexpected non-JSON payload');
+                    const err = new Error('Unexpected non-JSON payload');
+                    err.isHtmlFallback = trimmed.startsWith('<');
+                    throw err;
                 }
                 return JSON.parse(trimmed);
             } finally {
@@ -5312,7 +5878,7 @@
                     }
                 };
 
-                // Tier 1: Same-origin Node /api/fpl/* proxy
+                // Tier 1: Same-origin Node /api/fpl/* proxy (skip second attempt if SPA HTML rewrite detected)
                 for (let attempt = 0; attempt < 2; attempt++) {
                     try {
                         const data = await fetchJsonWithTimeout(localUrl, 8000, { cache: 'no-store', credentials: 'same-origin' });
@@ -5321,7 +5887,11 @@
                         recordMeta('live', syncedAtMs);
                         saveFplCacheToFirestore(kind, eventNum, data, { force: forceRefresh });
                         return { data, source: 'live', syncedAtMs };
-                    } catch {
+                    } catch (localErr) {
+                        if (localErr?.isHtmlFallback) {
+                            useDirectFplShirtCdn = true;
+                            break;
+                        }
                         if (attempt === 0) {
                             await new Promise(r => setTimeout(r, 250));
                         }
@@ -6117,7 +6687,7 @@
                         if (isFirestoreQuotaError(err)) {
                             markFirestoreQuotaExhausted(`leagues/${LEAGUE_ID}/fixtures`);
                         } else if (manual) {
-                            handleFirestoreError(err, OperationType.WRITE, `leagues/${LEAGUE_ID}/fixtures`);
+                            console.warn('Manual fixture cloud sync warning:', err?.message || err);
                         } else {
                             console.warn('Background fixture cloud sync skipped:', err?.message || err);
                         }
@@ -6249,6 +6819,9 @@
                 showToast('إدارة الجولات متاحة للمشرف فقط');
                 return;
             }
+            if (!db) {
+                throw new Error('Firestore SDK not initialized');
+            }
             const batch = writeBatch(db);
             const actorUid = getActorUid();
             const gwName = (GW_ARABIC_NAMES[gwNum] || `الجولة ${gwNum}`).slice(0, 60);
@@ -6369,7 +6942,8 @@
             try {
                 await batch.commit();
             } catch (err) {
-                handleFirestoreError(err, OperationType.WRITE, `leagues/${LEAGUE_ID}/gameweeks/${gwId}`);
+                reportFirestoreUiFailure(err, OperationType.WRITE, `leagues/${LEAGUE_ID}/gameweeks/${gwId}`, 'تعذر حفظ الجولة في السحابة');
+                throw err;
             }
         }
 
@@ -6423,7 +6997,7 @@
                 `تصفير توقعات ${title}`,
                 'سيتم مسح جميع التوقعات المسجلة في هذه الجولة فقط مع الإبقاء على جدول المباريات.',
                 async () => {
-                    if (!(await ensureCloudReadyForWrite())) return;
+                    if (!(await ensureCloudReadyForWrite()) || !db) return;
                     const actorUid = getActorUid();
                     const resetOps = [];
                     cloudPredictions.forEach((pData, predId) => {
@@ -6452,7 +7026,7 @@
                         await commitOpsChunks(resetOps, 40, `reset-${targetGwId}`);
                         showToast(`تم تصفير توقعات ${title}`);
                     } catch (err) {
-                        handleFirestoreError(err, OperationType.WRITE, `leagues/${LEAGUE_ID}/reset/${targetGwId}`);
+                        reportFirestoreUiFailure(err, OperationType.WRITE, `leagues/${LEAGUE_ID}/reset/${targetGwId}`, 'تعذر تصفير توقعات الجولة في السحابة');
                     }
                 }
             );
@@ -6467,7 +7041,7 @@
                 'إعادة ضبط البيانات الافتراضية',
                 'سيتم استعادة جميع الجولات الافتراضية (الجولة 9، 10، 11، 12) وتوقعات الجولة 9 الأساسية.',
                 async () => {
-                    if (!(await ensureCloudReadyForWrite())) return;
+                    if (!(await ensureCloudReadyForWrite()) || !db) return;
                     const actorUid = getActorUid();
 
                     const leagueAndGwOps = [{
@@ -6617,7 +7191,7 @@
                         await commitOpsChunks(predAndDeleteOps, 10, 'restore-preds');
                         showToast('تمت استعادة البيانات الافتراضية');
                     } catch (err) {
-                        handleFirestoreError(err, OperationType.WRITE, `leagues/${LEAGUE_ID}/restore`);
+                        reportFirestoreUiFailure(err, OperationType.WRITE, `leagues/${LEAGUE_ID}/restore`, 'تعذر استعادة البيانات الافتراضية في السحابة');
                     }
                 }
             );
@@ -7746,7 +8320,25 @@
 
         function getPlayerShirtImgUrl(teamCode, elementType) {
             const key = getPlayerShirtKey(teamCode, elementType);
-            return key ? `/api/fpl/shirt/${key}` : null;
+            if (!key) return null;
+            return useDirectFplShirtCdn
+                ? `https://fantasy.premierleague.com/dist/img/shirts/standard/shirt_${key}-66.png`
+                : `/api/fpl/shirt/${key}`;
+        }
+
+        function onFplShirtImgError(imgEl) {
+            if (!imgEl) return;
+            const cdnUrl = imgEl.dataset?.cdn;
+            if (!imgEl.dataset.fb && cdnUrl && imgEl.src !== cdnUrl) {
+                imgEl.dataset.fb = '1';
+                useDirectFplShirtCdn = true;
+                imgEl.src = cdnUrl;
+                return;
+            }
+            imgEl.style.display = 'none';
+            if (imgEl.nextElementSibling) {
+                imgEl.nextElementSibling.classList.remove('hidden');
+            }
         }
 
         function renderPlayerShirtGraphic(playerMeta, sizeClass = 'w-10 h-11 sm:w-12 sm:h-12') {
@@ -7755,11 +8347,11 @@
             if (!key) {
                 return `<span class="${sizeClass} inline-flex items-center justify-center"><i class="fa-solid fa-shirt text-2xl sm:text-3xl text-white drop-shadow"></i></span>`;
             }
-            const primaryUrl = `/api/fpl/shirt/${key}`;
             const cdnUrl = `https://fantasy.premierleague.com/dist/img/shirts/standard/shirt_${key}-66.png`;
+            const primaryUrl = useDirectFplShirtCdn ? cdnUrl : `/api/fpl/shirt/${key}`;
             return `
                 <span class="${sizeClass} inline-flex items-center justify-center relative">
-                    <img src="${primaryUrl}" data-cdn="${cdnUrl}" alt="${escapeHtml(name)}" loading="lazy" referrerpolicy="no-referrer" class="w-full h-full object-contain drop-shadow-[0_4px_6px_rgba(0,0,0,0.45)]" onerror="if(!this.dataset.fb && this.dataset.cdn){this.dataset.fb='1';this.src=this.dataset.cdn;}else{this.style.display='none'; this.nextElementSibling.classList.remove('hidden');}">
+                    <img src="${primaryUrl}" data-cdn="${cdnUrl}" alt="${escapeHtml(name)}" loading="eager" decoding="sync" referrerpolicy="no-referrer" class="w-full h-full object-contain drop-shadow-[0_4px_6px_rgba(0,0,0,0.45)]" onerror="onFplShirtImgError(this)">
                     <i class="fa-solid fa-shirt text-2xl sm:text-3xl text-white drop-shadow hidden"></i>
                 </span>
             `;
@@ -8180,22 +8772,50 @@
         }
 
         async function maybeSyncAdminFantasyLockedPoints() {
-            if (firestoreQuotaExhausted || !isVerifiedAdmin() || !db || !cloudLeague || !fplCatalog.isLoaded) return;
+            if (firestoreQuotaExhausted || !isVerifiedAdmin() || !cloudLeague || !fplCatalog.isLoaded) return;
+            const actorUid = getActorUid();
             for (const [squadId, sq] of cloudFantasySquads.entries()) {
                 if (firestoreQuotaExhausted) break;
                 const gwNum = getGwNumberFromId(sq.gwId);
                 if (!gwNum || !fplCatalog.liveByGw.has(gwNum)) continue;
                 const computed = computeSquadGwPoints(sq, sq.gwId);
-                const snapKey = `${squadId}:${computed.totalPoints}:${computed.status}`;
+                const cleanLockedPts = Math.max(-50, Math.min(500, Math.round(Number(computed.totalPoints || 0))));
+                const snapKey = `${squadId}:${cleanLockedPts}:${computed.status}`;
                 if (fantasyUiState.syncedSquadPointSnapshots.has(snapKey)) continue;
-                if (sq.lockedPoints !== computed.totalPoints || sq.pointsStatus !== computed.status) {
+                if (sq.lockedPoints !== cleanLockedPts || sq.pointsStatus !== computed.status) {
                     fantasyUiState.syncedSquadPointSnapshots.add(snapKey);
+                    const squadPath = `leagues/${LEAGUE_ID}/fantasySquads/${squadId}`;
+                    const updateFields = {
+                        lockedPoints: cleanLockedPts,
+                        pointsStatus: computed.status,
+                        authorUid: actorUid
+                    };
                     try {
-                        await updateDoc(doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId), {
-                            lockedPoints: computed.totalPoints,
-                            pointsStatus: computed.status,
-                            updatedAt: serverTimestamp()
-                        });
+                        if (db) {
+                            try {
+                                await updateDoc(doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId), {
+                                    ...updateFields,
+                                    updatedAt: serverTimestamp()
+                                });
+                            } catch (sdkErr) {
+                                if (isFirestoreTransportError(sdkErr)) {
+                                    await firestoreRestCommitDocument(squadPath, updateFields, {
+                                        mode: 'update',
+                                        serverTimestampFields: ['updatedAt']
+                                    });
+                                } else {
+                                    throw sdkErr;
+                                }
+                            }
+                        } else {
+                            await firestoreRestCommitDocument(squadPath, updateFields, {
+                                mode: 'update',
+                                serverTimestampFields: ['updatedAt']
+                            });
+                        }
+                        sq.lockedPoints = cleanLockedPts;
+                        sq.pointsStatus = computed.status;
+                        sq.authorUid = actorUid;
                     } catch (err) {
                         fantasyUiState.syncedSquadPointSnapshots.delete(snapKey);
                         if (isFirestoreQuotaError(err)) {
@@ -8290,11 +8910,31 @@
             };
         }
 
+        function hasViewerSubmittedAnySquadForGw(gwId) {
+            if (!gwId) return false;
+            const prefix = `${gwId}__`;
+            for (const sId of localSubmittedSquadIds) {
+                if (typeof sId === 'string' && sId.startsWith(prefix)) {
+                    if (cloudFantasySquads.size === 0 || cloudFantasySquads.has(sId)) {
+                        return true;
+                    }
+                }
+            }
+            if (pinnedPredictor) {
+                const pinnedSquadId = makeFantasySquadDocId(gwId, pinnedPredictor);
+                if (cloudFantasySquads.has(pinnedSquadId)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         function canViewerSeeSquad(squadDoc, gwId) {
             if (!squadDoc) return false;
             if (isVerifiedAdmin()) return true;
             const deadlineInfo = getGameweekDeadlineInfo(gwId);
             if (!deadlineInfo.isOpen) return true; // Deadline passed -> everyone can view all teams!
+            if (hasViewerSubmittedAnySquadForGw(gwId)) return true; // Anyone who submitted their own squad can view everyone else's squad!
             const squadId = makeFantasySquadDocId(gwId, squadDoc.predictorName);
             return localSubmittedSquadIds.has(squadId);
         }
@@ -8320,6 +8960,13 @@
             const adminActionsEl = document.getElementById('fantasy-admin-actions');
             if (!stage || !pillsEl || !hudEl) return;
 
+            const setHtmlIfChanged = (el, nextHtml) => {
+                if (el && el.dataset.lastHtml !== nextHtml) {
+                    el.innerHTML = nextHtml;
+                    el.dataset.lastHtml = nextHtml;
+                }
+            };
+
             const gwId = state.activeGwId;
             const gwNum = getGwNumberFromId(gwId) || 1;
             const predictors = state.predictors || [];
@@ -8334,7 +8981,7 @@
             const isEditingAdmin = Boolean(isVerifiedAdmin() && fantasyUiState.adminEditingSquadId === squadId);
 
             // Render Predictor Pills with submitted badge
-            pillsEl.innerHTML = predictors.map(name => {
+            const nextPillsHtml = predictors.map(name => {
                 const sId = makeFantasySquadDocId(gwId, name);
                 const hasSub = cloudFantasySquads.has(sId);
                 const isSelected = name === activePredictor;
@@ -8352,6 +8999,7 @@
                     </button>
                 `;
             }).join('');
+            setHtmlIfChanged(pillsEl, nextPillsHtml);
 
             // Admin controls visibility
             if (adminActionsEl) {
@@ -8363,7 +9011,7 @@
                 const canSee = canViewerSeeSquad(submittedSquad, gwId);
                 if (!canSee) {
                     const deadlineInfo = getGameweekDeadlineInfo(gwId);
-                    hudEl.innerHTML = `
+                    setHtmlIfChanged(hudEl, `
                         <div class="rounded-xl bg-ios-bg border border-ios-border p-2.5 text-center">
                             <div class="text-[10px] text-ios-subtle">الحالة</div>
                             <div class="text-xs font-bold text-pl-mint mt-0.5">تم التسليم ✓</div>
@@ -8374,20 +9022,20 @@
                         </div>
                         <div class="rounded-xl bg-ios-bg border border-ios-border p-2.5 text-center">
                             <div class="text-[10px] text-ios-subtle">الكشف</div>
-                            <div class="text-xs font-bold text-amber-300 mt-0.5">عند الديدلاين</div>
+                            <div class="text-xs font-bold text-amber-300 mt-0.5">عند تسليمك أو الديدلاين</div>
                         </div>
-                    `;
-                    stage.innerHTML = `
+                    `);
+                    setHtmlIfChanged(stage, `
                         <div class="rounded-3xl bg-ios-card border border-ios-border p-6 text-center space-y-3">
                             <div class="w-14 h-14 rounded-2xl bg-pl-purple/60 border border-pl-magenta/40 flex items-center justify-center text-pl-mint mx-auto">
                                 <i class="fa-solid fa-shield-halved text-2xl"></i>
                             </div>
                             <h3 class="text-base font-bold text-white">تم استلام تشكيلة ${escapeHtml(activePredictor)} بنجاح</h3>
                             <p class="text-xs text-ios-subtle leading-relaxed max-w-sm mx-auto">
-                                جميع التشكيلات تبقى مخفية عن بقية المتوقعين حتى انتهاء الديدلاين (${escapeHtml(deadlineInfo.text)}) لضمان النزاهة ومنع النسخ.
+                                سلم تشكيلتك لهذه الجولة لتتمكن من مشاهدة تشكيلات الآخرين فوراً، أو انتظر حتى انتهاء الديدلاين (${escapeHtml(deadlineInfo.text)}).
                             </p>
                         </div>
-                    `;
+                    `);
                     return;
                 }
 
@@ -8396,7 +9044,7 @@
                 const statusLabel = scoreResult.status === 'final' ? 'نهائية' : (scoreResult.status === 'live' ? 'مباشرة' : 'قبل الجولة');
                 const seasonTotal = computePredictorFantasyTotal(activePredictor, null);
 
-                hudEl.innerHTML = `
+                setHtmlIfChanged(hudEl, `
                     <div class="rounded-xl bg-pl-purple/40 border border-pl-magenta/40 p-2.5 text-center">
                         <div class="text-[10px] text-gray-300">نقاط الجولة (${statusLabel})</div>
                         <div class="text-lg font-extrabold text-pl-mint tabular-nums leading-tight mt-0.5">${Number(scoreResult.totalPoints || 0)}</div>
@@ -8409,21 +9057,21 @@
                         <div class="text-[10px] text-ios-subtle">الدكة / القيمة</div>
                         <div class="text-xs font-bold text-white tabular-nums leading-tight mt-1">${Number(scoreResult.benchPoints || 0)} pts · ${formatTenthsMillions(submittedSquad.totalCost)}</div>
                     </div>
-                `;
+                `);
 
-                stage.innerHTML = renderReadOnlyFantasyPitch(submittedSquad, scoreResult, gwNum);
+                setHtmlIfChanged(stage, renderReadOnlyFantasyPitch(submittedSquad, scoreResult, gwNum));
                 return;
             }
 
             // CASE B: Not submitted yet (or Admin editing existing squad)
             const canBuildNow = canEditPredictionsForGw(gwId);
             if (!canBuildNow) {
-                hudEl.innerHTML = `
+                setHtmlIfChanged(hudEl, `
                     <div class="col-span-3 rounded-xl bg-rose-500/10 border border-rose-500/30 p-2.5 text-center text-xs font-semibold text-rose-300">
                         انتهى ديدلاين هذه الجولة — التعديل متاح للمشرف فقط
                     </div>
-                `;
-                stage.innerHTML = `
+                `);
+                setHtmlIfChanged(stage, `
                     <div class="rounded-3xl bg-ios-card border border-ios-border p-6 text-center space-y-3">
                         <div class="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400 mx-auto">
                             <i class="fa-solid fa-lock text-xl"></i>
@@ -8431,7 +9079,7 @@
                         <h3 class="text-sm sm:text-base font-bold text-white">لم يتم تسليم تشكيلة ${escapeHtml(activePredictor)}</h3>
                         <p class="text-xs text-ios-subtle">تم إغلاق التسليم لهذه الجولة بعد انتهاء الموعد النهائي.</p>
                     </div>
-                `;
+                `);
                 return;
             }
 
@@ -8440,7 +9088,7 @@
             const stats = computeDraftStats(draft);
             const bankColor = stats.remainingTenths < 0 ? 'text-rose-400' : 'text-pl-mint';
 
-            hudEl.innerHTML = `
+            setHtmlIfChanged(hudEl, `
                 <div class="rounded-xl bg-ios-bg border border-ios-border p-2.5 text-center">
                     <div class="text-[10px] text-ios-subtle">المتبقي من 100m</div>
                     <div class="text-sm font-extrabold ${bankColor} tabular-nums mt-0.5">${formatTenthsMillions(stats.remainingTenths)}</div>
@@ -8453,9 +9101,9 @@
                     <div class="text-[10px] text-ios-subtle">الخطة (XI)</div>
                     <div class="text-sm font-extrabold ${stats.formationValid ? 'text-pl-cyan' : 'text-amber-300'} tabular-nums mt-0.5">${stats.formationLabel}</div>
                 </div>
-            `;
+            `);
 
-            stage.innerHTML = renderDraftFantasyBuilder(draft, stats, gwNum, isEditingAdmin);
+            setHtmlIfChanged(stage, renderDraftFantasyBuilder(draft, stats, gwNum, isEditingAdmin));
             });
         }
 
@@ -9046,7 +9694,15 @@
 
         async function openFantasyPickerModal(slotIdx) {
             if (!fplCatalog.isLoaded) {
-                await ensureFantasyCatalogAndLive(getGwNumberFromId(state.activeGwId));
+                try {
+                    await ensureFantasyCatalogAndLive(getGwNumberFromId(state.activeGwId));
+                } catch (err) {
+                    console.warn('openFantasyPickerModal catalog load warning:', err);
+                }
+            }
+            if (!fplCatalog.isLoaded || fplCatalog.playersList.length === 0) {
+                showToast('جاري تحميل قائمة اللاعبين، حاول مرة أخرى بعد لحظة');
+                return;
             }
             fantasyUiState.pickerSlotIdx = slotIdx;
             fantasyUiState.pickerSearch = '';
@@ -9206,9 +9862,10 @@
         function pickUniformRandomInt(maxExclusive) {
             if (maxExclusive <= 1) return 0;
             try {
-                if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+                const cryptoObj = globalThis.crypto;
+                if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
                     const arr = new Uint32Array(1);
-                    crypto.getRandomValues(arr);
+                    cryptoObj.getRandomValues(arr);
                     return arr[0] % maxExclusive;
                 }
             } catch (e) {}
@@ -9368,15 +10025,15 @@
 
             const squadId = makeFantasySquadDocId(gwId, predictorName);
             const squadPath = `leagues/${LEAGUE_ID}/fantasySquads/${squadId}`;
-            const playerIds = draft.slots.map(p => Number(p.id));
+            const playerIds = draft.slots.map(p => Math.round(Number(p.id)));
             const playerMeta = {};
             draft.slots.forEach(p => {
-                playerMeta[String(p.id)] = {
+                playerMeta[String(Math.round(Number(p.id)))] = {
                     n: String(p.webName || '').slice(0, 40),
-                    t: Number(p.teamId),
-                    c: Number(p.teamCode || 0),
-                    p: Number(p.elementType),
-                    v: Number(p.cost)
+                    t: Math.round(Number(p.teamId)),
+                    c: Math.round(Number(p.teamCode || 0)),
+                    p: Math.round(Number(p.elementType)),
+                    v: Math.round(Number(p.cost))
                 };
             });
 
@@ -9386,113 +10043,261 @@
             }
 
             let existingDoc = cloudFantasySquads.get(squadId) || null;
-            if (!existingDoc && isVerifiedAdmin() && db) {
-                const serverSnap = await getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId)).catch(() => null);
-                if (serverSnap && serverSnap.exists()) {
-                    existingDoc = serverSnap.data();
+            if (!existingDoc) {
+                let serverDoc = null;
+                if (db) {
+                    try {
+                        const serverSnap = await Promise.race([
+                            getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId)),
+                            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
+                        ]);
+                        if (serverSnap && serverSnap.exists()) {
+                            serverDoc = serverSnap.data();
+                        }
+                    } catch {}
+                }
+                if (!serverDoc) {
+                    serverDoc = await firestoreRestGetDoc(squadPath).catch(() => null);
+                }
+                if (serverDoc) {
+                    existingDoc = serverDoc;
                     cloudFantasySquads.set(squadId, existingDoc);
                 }
             }
 
             if (existingDoc && !isVerifiedAdmin()) {
+                rememberLocalSubmittedSquad(squadId);
+                if (!pinnedPredictor && state.predictors.includes(predictorName)) {
+                    savePinnedPredictor(predictorName, { silent: true });
+                }
                 showToast('تم تسليم هذه التشكيلة مسبقاً ولا يمكن تعديلها إلا عبر المشرف');
+                renderFantasyTab();
                 return;
             }
 
-            isSavingFantasySquad = true;
-            const squadRef = doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId);
-            const actorUid = getActorUid();
-
-            try {
-                if (existingDoc && isVerifiedAdmin()) {
-                    await updateDoc(squadRef, {
-                        budgetCap: FANTASY_BUDGET_TENTHS,
-                        totalCost: Number(stats.totalCost),
-                        playerIds,
-                        playerMeta,
-                        captainId: Number(draft.captainId),
-                        viceCaptainId: Number(draft.viceCaptainId),
-                        updatedAt: serverTimestamp()
-                    });
-                    cloudFantasySquads.set(squadId, {
-                        ...existingDoc,
-                        budgetCap: FANTASY_BUDGET_TENTHS,
-                        totalCost: Number(stats.totalCost),
-                        playerIds,
-                        playerMeta,
-                        captainId: Number(draft.captainId),
-                        viceCaptainId: Number(draft.viceCaptainId)
-                    });
-                    delete fantasyUiState.draftsByKey[getDraftKey(gwId, predictorName)];
-                    fantasyUiState.adminEditingSquadId = null;
-                    showToast(`تم حفظ تعديلات تشكيلة ${predictorName}`);
+            // Ensure parent gameweek exists in Firestore when a non-admin submits
+            if (!isVerifiedAdmin() && !cloudGameweeks.has(gwId)) {
+                const gwPath = `leagues/${LEAGUE_ID}/gameweeks/${gwId}`;
+                let gwData = null;
+                if (db) {
+                    try {
+                        const gwSnap = await Promise.race([
+                            getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'gameweeks', gwId)),
+                            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
+                        ]);
+                        if (gwSnap && gwSnap.exists()) gwData = gwSnap.data();
+                    } catch {}
+                }
+                if (!gwData) {
+                    gwData = await firestoreRestGetDoc(gwPath).catch(() => null);
+                }
+                if (gwData) {
+                    cloudGameweeks.set(gwId, gwData);
                 } else {
-                    const squadPayload = {
-                        gwId,
-                        predictorName: predictorName.slice(0, 60),
-                        budgetCap: FANTASY_BUDGET_TENTHS,
-                        totalCost: Number(stats.totalCost),
-                        playerIds,
-                        playerMeta,
-                        captainId: Number(draft.captainId),
-                        viceCaptainId: Number(draft.viceCaptainId),
-                        lockedPoints: null,
-                        pointsStatus: 'pending',
-                        isPublicLeague: true,
-                        authorUid: actorUid,
-                        createdAt: serverTimestamp(),
-                        updatedAt: serverTimestamp()
-                    };
+                    showToast('الجولة قيد التجهيز من المشرف — حاول مرة أخرى بعد قليل');
+                    return;
+                }
+            }
 
-                    // Ensure parent gameweek exists in Firestore atomically when Admin creates a squad for a GW not yet synced
-                    if (isVerifiedAdmin() && !cloudGameweeks.has(gwId)) {
-                        const gwRef = doc(db, 'leagues', LEAGUE_ID, 'gameweeks', gwId);
-                        const gwSnap = await getDocFromServer(gwRef).catch(() => null);
-                        if (!gwSnap || !gwSnap.exists()) {
-                            const gwNum = getGwNumberFromId(gwId) || 1;
-                            const gwName = (GW_ARABIC_NAMES[gwNum] || `الجولة ${gwNum}`).slice(0, 60);
-                            const gwFixtures = state.fixturesByGw[gwId] || [];
-                            const sortedKOs = gwFixtures
-                                .map(f => new Date(f.kickoffISO).getTime())
-                                .filter(t => !Number.isNaN(t))
-                                .sort((a, b) => a - b);
-                            const deadlineAt = sortedKOs.length > 0
-                                ? Timestamp.fromDate(new Date(sortedKOs[0] - (90 * 60 * 1000)))
-                                : null;
-                            const batch = writeBatch(db);
-                            batch.set(gwRef, {
+            isSavingFantasySquad = true;
+            const actorUid = getActorUid();
+            const cleanTotalCost = Math.round(Number(stats.totalCost));
+            const cleanCapId = Math.round(Number(draft.captainId));
+            const cleanVcId = Math.round(Number(draft.viceCaptainId));
+
+            if (!Number.isFinite(cleanTotalCost) || cleanTotalCost < 400 || cleanTotalCost > FANTASY_BUDGET_TENTHS) {
+                isSavingFantasySquad = false;
+                showToast('إجمالي قيمة التشكيلة خارج النطاق المسموح (الحد الأقصى 100.0m)');
+                return;
+            }
+            if (!cleanCapId || !cleanVcId || cleanCapId === cleanVcId || !playerIds.includes(cleanCapId) || !playerIds.includes(cleanVcId)) {
+                isSavingFantasySquad = false;
+                showToast('تأكد من تحديد كابتن (C) ونائب كابتن (V) مختلفين من الأساسيين');
+                return;
+            }
+
+            const baseSquadFields = {
+                gwId,
+                predictorName: predictorName.slice(0, 60),
+                budgetCap: Math.round(FANTASY_BUDGET_TENTHS),
+                totalCost: cleanTotalCost,
+                playerIds,
+                playerMeta,
+                captainId: cleanCapId,
+                viceCaptainId: cleanVcId,
+                lockedPoints: null,
+                pointsStatus: 'pending',
+                isPublicLeague: true,
+                authorUid: actorUid
+            };
+
+            const commitCreateSquad = async () => {
+                const commitCreateViaRest = async (missingGwObj = null) => {
+                    const extraWrites = [];
+                    if (missingGwObj) {
+                        extraWrites.push({
+                            path: `leagues/${LEAGUE_ID}/gameweeks/${gwId}`,
+                            fields: missingGwObj.restFields,
+                            mode: 'create',
+                            tsFields: ['createdAt', 'updatedAt']
+                        });
+                    }
+                    await firestoreRestCommitDocument(squadPath, baseSquadFields, {
+                        mode: 'create',
+                        serverTimestampFields: ['createdAt', 'updatedAt'],
+                        extraWrites
+                    });
+                };
+
+                let adminMissingGw = null;
+                if (isVerifiedAdmin() && !cloudGameweeks.has(gwId)) {
+                    let gwExists = false;
+                    if (db) {
+                        const gwSnap = await getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'gameweeks', gwId)).catch(() => null);
+                        gwExists = Boolean(gwSnap && gwSnap.exists());
+                    } else {
+                        gwExists = Boolean(await firestoreRestGetDoc(`leagues/${LEAGUE_ID}/gameweeks/${gwId}`).catch(() => null));
+                    }
+                    if (!gwExists) {
+                        const gwNum = getGwNumberFromId(gwId) || 1;
+                        const gwName = (GW_ARABIC_NAMES[gwNum] || `الجولة ${gwNum}`).slice(0, 60);
+                        const gwFixtures = state.fixturesByGw[gwId] || [];
+                        const sortedKOs = gwFixtures
+                            .map(f => new Date(f.kickoffISO).getTime())
+                            .filter(t => !Number.isNaN(t))
+                            .sort((a, b) => a - b);
+                        const deadlineDate = sortedKOs.length > 0
+                            ? new Date(sortedKOs[0] - (90 * 60 * 1000))
+                            : null;
+                        adminMissingGw = {
+                            sdkFields: {
                                 number: gwNum,
                                 name: gwName,
-                                ...(deadlineAt ? { deadlineAt } : {}),
+                                ...(deadlineDate ? { deadlineAt: Timestamp.fromDate(deadlineDate) } : {}),
                                 isPublicLeague: true,
-                                createdByUid: actorUid,
+                                createdByUid: actorUid
+                            },
+                            restFields: {
+                                number: gwNum,
+                                name: gwName,
+                                ...(deadlineDate ? { deadlineAt: deadlineDate } : {}),
+                                isPublicLeague: true,
+                                createdByUid: actorUid
+                            }
+                        };
+                    }
+                }
+
+                if (db) {
+                    const squadRef = doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId);
+                    try {
+                        if (adminMissingGw) {
+                            const batch = writeBatch(db);
+                            batch.set(doc(db, 'leagues', LEAGUE_ID, 'gameweeks', gwId), {
+                                ...adminMissingGw.sdkFields,
                                 createdAt: serverTimestamp(),
                                 updatedAt: serverTimestamp()
                             });
-                            batch.set(squadRef, squadPayload);
+                            batch.set(squadRef, {
+                                ...baseSquadFields,
+                                createdAt: serverTimestamp(),
+                                updatedAt: serverTimestamp()
+                            });
                             await batch.commit();
                         } else {
-                            await setDoc(squadRef, squadPayload);
+                            await setDoc(squadRef, {
+                                ...baseSquadFields,
+                                createdAt: serverTimestamp(),
+                                updatedAt: serverTimestamp()
+                            });
                         }
-                    } else {
-                        await setDoc(squadRef, squadPayload);
+                    } catch (sdkErr) {
+                        if (isFirestoreTransportError(sdkErr)) {
+                            await commitCreateViaRest(adminMissingGw);
+                        } else {
+                            throw sdkErr;
+                        }
                     }
+                } else {
+                    await commitCreateViaRest(adminMissingGw);
+                }
+            };
 
+            try {
+                if (existingDoc && isVerifiedAdmin()) {
+                    const updatePayload = {
+                        budgetCap: Math.round(FANTASY_BUDGET_TENTHS),
+                        totalCost: cleanTotalCost,
+                        playerIds,
+                        playerMeta,
+                        captainId: cleanCapId,
+                        viceCaptainId: cleanVcId,
+                        authorUid: actorUid
+                    };
+                    const executeAdminUpdate = async () => {
+                        if (db) {
+                            try {
+                                await updateDoc(doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId), {
+                                    ...updatePayload,
+                                    updatedAt: serverTimestamp()
+                                });
+                            } catch (sdkErr) {
+                                if (isFirestoreTransportError(sdkErr)) {
+                                    await firestoreRestCommitDocument(squadPath, updatePayload, {
+                                        mode: 'update',
+                                        serverTimestampFields: ['updatedAt']
+                                    });
+                                } else {
+                                    throw sdkErr;
+                                }
+                            }
+                        } else {
+                            await firestoreRestCommitDocument(squadPath, updatePayload, {
+                                mode: 'update',
+                                serverTimestampFields: ['updatedAt']
+                            });
+                        }
+                    };
+                    try {
+                        await executeAdminUpdate();
+                    } catch (updateErr) {
+                        const errCode = String(updateErr?.code || '').toLowerCase();
+                        const errMsg = String(updateErr?.message || '').toLowerCase();
+                        if (errCode === 'not-found' || errMsg.includes('no document to update')) {
+                            await commitCreateSquad();
+                        } else {
+                            throw updateErr;
+                        }
+                    }
                     cloudFantasySquads.set(squadId, {
-                        ...squadPayload,
+                        ...existingDoc,
+                        ...updatePayload,
+                        updatedAt: new Date()
+                    });
+                    delete fantasyUiState.draftsByKey[getDraftKey(gwId, predictorName)];
+                    fantasyUiState.adminEditingSquadId = null;
+                    saveQuickCloudCacheToLocalStorage();
+                    showToast(`تم حفظ تعديلات تشكيلة ${predictorName}`);
+                } else {
+                    await commitCreateSquad();
+                    cloudFantasySquads.set(squadId, {
+                        ...baseSquadFields,
                         createdAt: new Date(),
                         updatedAt: new Date()
                     });
                     delete fantasyUiState.draftsByKey[getDraftKey(gwId, predictorName)];
                     fantasyUiState.adminEditingSquadId = null;
                     rememberLocalSubmittedSquad(squadId);
+                    if (!pinnedPredictor && state.predictors.includes(predictorName)) {
+                        savePinnedPredictor(predictorName, { silent: true });
+                    }
+                    saveQuickCloudCacheToLocalStorage();
                     showToast(`تم اعتماد وقفل تشكيلة ${predictorName} بنجاح!`);
                 }
                 renderFantasyTab();
                 renderLeaderboard();
             } catch (err) {
-                showFriendlyFirestoreWriteFailure(err, 'تعذر حفظ التشكيلة في السحابة، تحقق من الاتصال أو الصلاحيات');
-                handleFirestoreError(err, existingDoc ? OperationType.UPDATE : OperationType.CREATE, squadPath);
+                reportFirestoreUiFailure(err, existingDoc ? OperationType.UPDATE : OperationType.CREATE, squadPath, 'تعذر حفظ التشكيلة في السحابة، تحقق من الاتصال أو الصلاحيات');
             } finally {
                 isSavingFantasySquad = false;
             }
@@ -9504,13 +10309,20 @@
                 return;
             }
             if (!fplCatalog.isLoaded) {
-                await ensureFantasyCatalogAndLive(getGwNumberFromId(state.activeGwId));
+                try {
+                    await ensureFantasyCatalogAndLive(getGwNumberFromId(state.activeGwId));
+                } catch (err) {
+                    console.warn('FPL catalog refresh skipped before admin edit:', err);
+                }
             }
             const gwId = state.activeGwId;
             const predictorName = fantasyUiState.selectedPredictor;
             const squadId = makeFantasySquadDocId(gwId, predictorName);
             const squadDoc = cloudFantasySquads.get(squadId);
-            if (!squadDoc) return;
+            if (!squadDoc || !Array.isArray(squadDoc.playerIds) || squadDoc.playerIds.length !== 15) {
+                showToast('تعذر تحميل بيانات هذه التشكيلة للتعديل');
+                return;
+            }
 
             const loadedDraft = createEmptyFantasyDraft();
             loadedDraft.slots = squadDoc.playerIds.map(pid => resolveSquadPlayerMeta(squadDoc, pid));
@@ -9545,15 +10357,31 @@
                 'حذف التشكيلة (مشرف)',
                 `هل تريد حذف تشكيلة (${predictorName}) لهذه الجولة نهائياً؟`,
                 async () => {
+                    if (!(await ensureCloudReadyForWrite())) return;
                     const squadPath = `leagues/${LEAGUE_ID}/fantasySquads/${squadId}`;
                     try {
-                        await deleteDoc(doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId));
+                        if (db) {
+                            try {
+                                await deleteDoc(doc(db, 'leagues', LEAGUE_ID, 'fantasySquads', squadId));
+                            } catch (sdkErr) {
+                                if (isFirestoreTransportError(sdkErr)) {
+                                    await firestoreRestDeleteDocument(squadPath);
+                                } else {
+                                    throw sdkErr;
+                                }
+                            }
+                        } else {
+                            await firestoreRestDeleteDocument(squadPath);
+                        }
+                        cloudFantasySquads.delete(squadId);
+                        delete fantasyUiState.draftsByKey[getDraftKey(gwId, predictorName)];
                         fantasyUiState.adminEditingSquadId = null;
+                        saveQuickCloudCacheToLocalStorage();
                         showToast(`تم حذف تشكيلة ${predictorName}`);
                         renderFantasyTab();
                         renderLeaderboard();
                     } catch (err) {
-                        handleFirestoreError(err, OperationType.DELETE, squadPath);
+                        reportFirestoreUiFailure(err, OperationType.DELETE, squadPath, 'تعذر حذف التشكيلة من السحابة، حاول مرة أخرى');
                     }
                 }
             );
@@ -10005,6 +10833,12 @@
         function applyThemeToHeaderLogo(theme = getActiveTheme()) {
             const logoEl = document.getElementById('header-brand-logo');
             if (!logoEl) return;
+            const readyKey = logoThemeCache.ready ? '1' : '0';
+            if (logoEl.dataset.appliedTheme === theme && logoEl.dataset.appliedReady === readyKey) {
+                return;
+            }
+            logoEl.dataset.appliedTheme = theme;
+            logoEl.dataset.appliedReady = readyKey;
             if (logoThemeCache.ready) {
                 const cachedUrl = theme === 'light' ? logoThemeCache.light : logoThemeCache.dark;
                 if (cachedUrl && logoEl.src !== cachedUrl) {
@@ -10214,6 +11048,7 @@
             refreshMatchEventsModal,
             manualAppForceRefresh,
             toggleTheme,
+            onFplShirtImgError,
             escapeHtml
         });
 

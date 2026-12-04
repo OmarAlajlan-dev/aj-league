@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'aj-league-pwa-v2';
+const CACHE_VERSION = 'aj-league-pwa-v3';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -27,9 +27,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept or cache live APIs, config, manifest, or service worker updates
+  const isShirtAsset = url.pathname.startsWith('/api/fpl/shirt/');
+
+  // Never intercept or cache live JSON APIs, config, manifest, or service worker updates
   if (
-    url.pathname.startsWith('/api/') ||
+    (url.pathname.startsWith('/api/') && !isShirtAsset) ||
     url.pathname === '/firebase-applet-config.json' ||
     url.pathname === '/sw.js' ||
     url.pathname === '/manifest.json'
@@ -59,8 +61,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Fast stale-while-revalidate only for static icon/image assets
-  if (/\.(?:png|jpg|jpeg|webp|svg|ico)$/i.test(url.pathname)) {
+  // Fast stale-while-revalidate for static icon/image assets and FPL player shirt PNGs
+  if (isShirtAsset || /\.(?:png|jpg|jpeg|webp|svg|ico)$/i.test(url.pathname)) {
     event.respondWith(
       caches.open(CACHE_VERSION).then((cache) =>
         cache.match(req).then((cached) => {
