@@ -376,7 +376,7 @@
 
             <!-- Left Side (RTL end): Refresh + Theme Switch + Admin Utility Controls -->
             <div class="justify-self-end flex items-center gap-1 sm:gap-1.5 min-w-0">
-                <button id="header-refresh-btn" type="button" onclick="manualAppForceRefresh()" title="تحديث التطبيق والنتائج الآن" class="min-h-[38px] min-w-[38px] px-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-pl-mint flex items-center justify-center transition active:scale-95 shrink-0">
+                <button id="header-refresh-btn" type="button" onclick="manualAppForceRefresh()" title="تحديث التطبيق والنتائج الآن (للمشرف فقط)" class="hidden min-h-[38px] min-w-[38px] px-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-pl-mint flex items-center justify-center transition active:scale-95 shrink-0">
                     <i id="header-refresh-icon" class="fa-solid fa-arrows-rotate text-xs sm:text-sm"></i>
                 </button>
                 <button id="theme-toggle-btn" type="button" onclick="toggleTheme()" title="تبديل المظهر (فاتح / داكن)" class="min-h-[38px] min-w-[38px] px-2 rounded-xl bg-ios-card hover:bg-ios-cardHover border border-ios-border text-xs text-amber-300 flex items-center justify-center transition active:scale-95 shrink-0">
@@ -1733,7 +1733,7 @@
         let cachedPlSeasonData = null; // { bootstrap, fixtures }
         let hasAutoSyncedFullSeason = false;
         let isFullSeasonSyncing = false;
-        const LIVE_AUTO_POLL_MS = 20000;
+        const LIVE_AUTO_POLL_MS = 60000;
         const QUICK_PL_CACHE_KEY = 'aj_league_pl_quick_cache_v1';
         const matchesUiState = {
             statusFilter: 'all', // 'all' | 'upcoming' | 'live' | 'finished' | 'unpredicted'
@@ -1826,12 +1826,16 @@
 
         function updateAuthButtonUI() {
             const btn = document.getElementById('auth-status-btn');
+            const headerRefreshBtn = document.getElementById('header-refresh-btn');
             const resetBtn = document.getElementById('reset-gw-btn');
             const restoreBtn = document.getElementById('restore-defaults-btn');
             const newGwBtn = document.getElementById('new-gw-btn');
             const syncAllGwsBtn = document.getElementById('sync-all-gws-btn');
             const whatsappDeadlineBtn = document.getElementById('deadline-whatsapp-btn');
             const adminActive = isVerifiedAdmin();
+            if (headerRefreshBtn) {
+                headerRefreshBtn.classList.toggle('hidden', !adminActive);
+            }
             if (resetBtn) {
                 resetBtn.classList.toggle('hidden', !adminActive);
             }
@@ -2452,6 +2456,25 @@
             }
         }
 
+        async function fetchFirestoreFplCacheDocViaRest(cacheId) {
+            if (!cacheId) return null;
+            try {
+                const cfg = FALLBACK_FIREBASE_CONFIG;
+                const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents/leagues/${LEAGUE_ID}/fplCache/${encodeURIComponent(cacheId)}?key=${encodeURIComponent(cfg.apiKey)}`;
+                const res = await fetch(url, { cache: 'no-store' });
+                if (!res.ok) return null;
+                const json = await res.json();
+                if (!json?.fields) return null;
+                const decoded = decodeFirestoreRestDoc(json);
+                if (decoded?.payload) {
+                    cloudFplCache.set(cacheId, decoded);
+                }
+                return decoded;
+            } catch {
+                return null;
+            }
+        }
+
         let restFastHydrateInFlight = null;
         async function hydrateCloudViaRestFastPath({ force = false } = {}) {
             if (!force && areAllInitialSnapshotsLoaded()) return false;
@@ -2485,12 +2508,13 @@
                         return Array.isArray(rows) ? rows.filter(r => r && r.document).map(r => r.document) : [];
                     };
 
-                    const [leagueRes, gwRes, fixRes, predRes, sqRes] = await Promise.allSettled([
+                    const [leagueRes, gwRes, fixRes, predRes, sqRes, fplCacheRes] = await Promise.allSettled([
                         fetch(`${base}/leagues/${LEAGUE_ID}${keyQs}`, { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)),
                         runCollectionQuery('gameweeks'),
                         runCollectionQuery('fixtures'),
                         runCollectionQuery('predictions'),
-                        runCollectionQuery('fantasySquads')
+                        runCollectionQuery('fantasySquads'),
+                        runCollectionQuery('fplCache')
                     ]);
 
                     let updated = false;
@@ -2522,10 +2546,23 @@
                             updated = true;
                         }
                     }
+                    if (fplCacheRes.status === 'fulfilled' && Array.isArray(fplCacheRes.value) && fplCacheRes.value.length > 0 && (force || !initialSnapshotsLoaded.fplCache)) {
+                        fplCacheRes.value.forEach(d => {
+                            const id = d.name.split('/').pop();
+                            const decoded = decodeFirestoreRestDoc(d);
+                            const existing = cloudFplCache.get(id);
+                            if (!existing || Number(decoded.syncedAtMs || 0) >= Number(existing.syncedAtMs || 0)) {
+                                cloudFplCache.set(id, decoded);
+                            }
+                        });
+                    }
 
                     if (updated) {
                         rebuildStateFromCloud();
                         saveQuickCloudCacheToLocalStorage();
+                    }
+                    if (cloudFplCache.size > 0) {
+                        hydrateFromCloudFplCache();
                     }
                     return updated;
                 } catch (err) {
@@ -2669,6 +2706,10 @@
         }
 
         async function manualAppForceRefresh() {
+            if (!isVerifiedAdmin()) {
+                showToast('التحديث اليدوي الكامل متاح للمشرف فقط');
+                return;
+            }
             const icon = document.getElementById('header-refresh-icon');
             if (icon) icon.classList.add('fa-spin');
             try {
@@ -2841,17 +2882,17 @@
             const nowMs = Date.now();
             const reloaded = await checkAppVersionAndAutoReload({ force: forceQuick });
             if (reloaded) return;
-            if (forceQuick || nowMs - lastFullScheduleHydrateAt > 90000) {
+            if (nowMs - lastFullScheduleHydrateAt >= 120000) {
                 hydratePlScheduleInMemory({ forceRefresh: false });
             }
             const gwId = state?.activeGwId;
             const gwNum = getGwNumberFromId(gwId);
-            if (gwId && gwNum && (forceQuick || nowMs - (matchesUiState.lastSyncByGw[gwId] || 0) > 10000)) {
+            if (gwId && gwNum && (nowMs - (matchesUiState.lastSyncByGw[gwId] || 0) >= LIVE_AUTO_POLL_MS)) {
                 syncLiveScoresFromPlApi({ manual: false, gwId, bypassThrottle: true });
             } else {
                 maybeAutoSyncActiveGameweekScores(nowMs);
             }
-            if (gwId && gwNum && (forceQuick || nowMs - (fantasyUiState.lastLiveSyncByGw[gwNum] || 0) > 10000)) {
+            if (gwId && gwNum && (nowMs - (fantasyUiState.lastLiveSyncByGw[gwNum] || 0) >= LIVE_AUTO_POLL_MS)) {
                 if (hasLiveFantasyWindowForGw(gwId, gwNum, nowMs) || currentTab === 'fantasy' || currentTab === 'leaderboard') {
                     syncActiveFantasyLivePoints({ manual: false, targetGwId: gwId });
                 }
@@ -2880,15 +2921,11 @@
                 hydrateCloudViaRestFastPath();
                 initFirebase();
                 checkAppVersionAndAutoReload({ force: true });
-                // Instant non-blocking boot: warm RAM cache + fast single-GW live scores & live points in parallel!
+                // Instant non-blocking boot: warm RAM cache + single-GW live scores & live points
                 hydratePlScheduleInMemory({ forceRefresh: false });
                 const initialGwNum = getGwNumberFromId(state.activeGwId);
                 if (initialGwNum) {
                     syncLiveScoresFromPlApi({ manual: false, gwId: state.activeGwId, bypassThrottle: true });
-                    ensureFantasyLiveForGw(initialGwNum, { forceRefresh: true }).then(() => {
-                        renderLeaderboard();
-                        renderFantasyTab();
-                    });
                 }
                 document.addEventListener('visibilitychange', () => {
                     if (document.visibilityState === 'visible') {
@@ -3209,15 +3246,24 @@
             clockInterval = setInterval(updateLiveClockAndCountdown, 1000);
         }
 
+        let lastDeadlineVisualKey = '';
+        let lastCountdownTextKey = '';
+        let lastClockText = '';
+        let lastDateText = '';
+
         function updateLiveClockAndCountdown() {
             const now = new Date();
+            const clockStr = formatLiveAstClock(now);
             const clockEl = document.getElementById('live-clock-text');
-            if (clockEl) {
-                clockEl.textContent = formatLiveAstClock(now);
+            if (clockEl && clockStr !== lastClockText) {
+                lastClockText = clockStr;
+                clockEl.textContent = clockStr;
             }
+            const dateStr = formatLiveAstDate(now);
             const dateEl = document.getElementById('live-date-text');
-            if (dateEl) {
-                dateEl.textContent = formatLiveAstDate(now);
+            if (dateEl && dateStr !== lastDateText) {
+                lastDateText = dateStr;
+                dateEl.textContent = dateStr;
             }
 
             if (!state) return;
@@ -3249,84 +3295,98 @@
             const hiddenCls = currentTab !== 'matches' ? ' hidden' : '';
 
             if (!info.deadlineMs) {
-                if (cdDays) cdDays.textContent = pad2(0);
-                if (cdHours) cdHours.textContent = pad2(0);
-                if (cdMins) cdMins.textContent = pad2(0);
-                if (cdSecs) cdSecs.textContent = pad2(0);
-                if (deadlineCard) deadlineCard.className = `broadcast-card rounded-2xl px-3.5 py-2.5 pr-4 space-y-2 relative overflow-hidden${hiddenCls}`;
-                if (deadlineIconBox) deadlineIconBox.className = 'w-8 h-8 rounded-lg bg-ios-bg border border-ios-border flex items-center justify-center text-ios-subtle shrink-0';
-                if (deadlineSubtitle) deadlineSubtitle.classList.add('hidden');
-                if (countdownWrapper) countdownWrapper.classList.add('hidden');
-                if (deadlineDisplay) {
-                    deadlineDisplay.textContent = info.text;
-                    deadlineDisplay.className = 'text-xs font-bold text-gray-300 leading-snug';
+                const vKey = `unset|${state.activeGwId}|${currentTab}|${info.text}`;
+                if (lastDeadlineVisualKey !== vKey) {
+                    lastDeadlineVisualKey = vKey;
+                    lastCountdownTextKey = '00|00|00|00';
+                    if (cdDays) cdDays.textContent = '00';
+                    if (cdHours) cdHours.textContent = '00';
+                    if (cdMins) cdMins.textContent = '00';
+                    if (cdSecs) cdSecs.textContent = '00';
+                    if (deadlineCard) deadlineCard.className = `broadcast-card rounded-2xl px-3.5 py-2.5 pr-4 space-y-2 relative overflow-hidden${hiddenCls}`;
+                    if (deadlineIconBox) deadlineIconBox.className = 'w-8 h-8 rounded-lg bg-ios-bg border border-ios-border flex items-center justify-center text-ios-subtle shrink-0';
+                    if (deadlineSubtitle) deadlineSubtitle.classList.add('hidden');
+                    if (countdownWrapper) countdownWrapper.classList.add('hidden');
+                    if (deadlineDisplay) {
+                        deadlineDisplay.textContent = info.text;
+                        deadlineDisplay.className = 'text-xs font-bold text-gray-300 leading-snug';
+                    }
+                    if (badge) {
+                        badge.textContent = 'لم يحدد';
+                        badge.className = 'shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-ios-bg text-ios-subtle border border-ios-border';
+                    }
+                    if (bar) bar.className = 'absolute inset-y-0 right-0 w-1.5 bg-ios-subtle';
                 }
-                if (badge) {
-                    badge.textContent = 'لم يحدد';
-                    badge.className = 'shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-ios-bg text-ios-subtle border border-ios-border';
-                }
-                if (bar) bar.className = 'absolute inset-y-0 right-0 w-1.5 bg-ios-subtle';
                 return;
             }
 
-            const diffMs = info.deadlineMs - now.getTime();
+            const diffMs = info.deadlineMs - nowMs;
             if (diffMs > 0) {
                 const totalSecs = Math.floor(diffMs / 1000);
-                const days = Math.floor(totalSecs / 86400);
-                const hours = Math.floor((totalSecs % 86400) / 3600);
-                const mins = Math.floor((totalSecs % 3600) / 60);
-                const secs = totalSecs % 60;
-
-                if (cdDays) cdDays.textContent = pad2(days);
-                if (cdHours) cdHours.textContent = pad2(hours);
-                if (cdMins) cdMins.textContent = pad2(mins);
-                if (cdSecs) cdSecs.textContent = pad2(secs);
-
-                if (deadlineCard) deadlineCard.className = `broadcast-card rounded-2xl p-4 pr-5 space-y-3.5 relative overflow-hidden${hiddenCls}`;
-                if (deadlineIconBox) {
-                    deadlineIconBox.className = 'w-10 h-10 rounded-xl bg-pl-purple/60 border border-pl-magenta/30 flex items-center justify-center text-pl-mint shrink-0';
-                    deadlineIconBox.innerHTML = '<i class="fa-solid fa-hourglass-half text-base"></i>';
-                }
-                if (deadlineSubtitle) deadlineSubtitle.classList.remove('hidden');
-                if (countdownWrapper) countdownWrapper.classList.remove('hidden');
-                if (deadlineDisplay) {
-                    deadlineDisplay.textContent = info.text;
-                    deadlineDisplay.className = 'text-sm sm:text-base font-bold text-white mt-0.5 leading-snug';
+                const days = pad2(Math.floor(totalSecs / 86400));
+                const hours = pad2(Math.floor((totalSecs % 86400) / 3600));
+                const mins = pad2(Math.floor((totalSecs % 3600) / 60));
+                const secs = pad2(totalSecs % 60);
+                const cdKey = `${days}|${hours}|${mins}|${secs}`;
+                if (lastCountdownTextKey !== cdKey) {
+                    lastCountdownTextKey = cdKey;
+                    if (cdDays) cdDays.textContent = days;
+                    if (cdHours) cdHours.textContent = hours;
+                    if (cdMins) cdMins.textContent = mins;
+                    if (cdSecs) cdSecs.textContent = secs;
                 }
 
-                if (heading) {
-                    heading.textContent = 'الباقي على الديدلاين!';
-                    heading.className = 'text-center text-base sm:text-lg font-extrabold tracking-tight text-pl-mint';
+                const vKey = `open|${state.activeGwId}|${currentTab}|${info.text}`;
+                if (lastDeadlineVisualKey !== vKey) {
+                    lastDeadlineVisualKey = vKey;
+                    if (deadlineCard) deadlineCard.className = `broadcast-card rounded-2xl p-4 pr-5 space-y-3.5 relative overflow-hidden${hiddenCls}`;
+                    if (deadlineIconBox) {
+                        deadlineIconBox.className = 'w-10 h-10 rounded-xl bg-pl-purple/60 border border-pl-magenta/30 flex items-center justify-center text-pl-mint shrink-0';
+                        deadlineIconBox.innerHTML = '<i class="fa-solid fa-hourglass-half text-base"></i>';
+                    }
+                    if (deadlineSubtitle) deadlineSubtitle.classList.remove('hidden');
+                    if (countdownWrapper) countdownWrapper.classList.remove('hidden');
+                    if (deadlineDisplay) {
+                        deadlineDisplay.textContent = info.text;
+                        deadlineDisplay.className = 'text-sm sm:text-base font-bold text-white mt-0.5 leading-snug';
+                    }
+                    if (heading) {
+                        heading.textContent = 'الباقي على الديدلاين!';
+                        heading.className = 'text-center text-base sm:text-lg font-extrabold tracking-tight text-pl-mint';
+                    }
+                    if (badge) {
+                        badge.textContent = 'مفتوحة للتوقع';
+                        badge.className = 'shrink-0 px-3 py-1 rounded-full text-[11px] font-semibold bg-pl-mint/15 text-pl-mint border border-pl-mint/30';
+                    }
+                    if (bar) bar.className = 'absolute inset-y-0 right-0 w-1.5 bg-pl-mint';
                 }
-                if (badge) {
-                    badge.textContent = 'مفتوحة للتوقع';
-                    badge.className = 'shrink-0 px-3 py-1 rounded-full text-[11px] font-semibold bg-pl-mint/15 text-pl-mint border border-pl-mint/30';
-                }
-                if (bar) bar.className = 'absolute inset-y-0 right-0 w-1.5 bg-pl-mint';
             } else {
-                if (cdDays) cdDays.textContent = pad2(0);
-                if (cdHours) cdHours.textContent = pad2(0);
-                if (cdMins) cdMins.textContent = pad2(0);
-                if (cdSecs) cdSecs.textContent = pad2(0);
+                const vKey = `closed|${state.activeGwId}|${currentTab}|${info.text}`;
+                if (lastDeadlineVisualKey !== vKey) {
+                    lastDeadlineVisualKey = vKey;
+                    lastCountdownTextKey = '00|00|00|00';
+                    if (cdDays) cdDays.textContent = '00';
+                    if (cdHours) cdHours.textContent = '00';
+                    if (cdMins) cdMins.textContent = '00';
+                    if (cdSecs) cdSecs.textContent = '00';
 
-                // Summarized compact deadline bar once deadline has passed
-                if (deadlineCard) deadlineCard.className = `broadcast-card rounded-2xl px-3.5 py-2.5 pr-4 space-y-2 relative overflow-hidden${hiddenCls}`;
-                if (deadlineIconBox) {
-                    deadlineIconBox.className = 'w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0';
-                    deadlineIconBox.innerHTML = '<i class="fa-solid fa-lock text-xs"></i>';
+                    if (deadlineCard) deadlineCard.className = `broadcast-card rounded-2xl px-3.5 py-2.5 pr-4 space-y-2 relative overflow-hidden${hiddenCls}`;
+                    if (deadlineIconBox) {
+                        deadlineIconBox.className = 'w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0';
+                        deadlineIconBox.innerHTML = '<i class="fa-solid fa-lock text-xs"></i>';
+                    }
+                    if (deadlineSubtitle) deadlineSubtitle.classList.add('hidden');
+                    if (countdownWrapper) countdownWrapper.classList.add('hidden');
+                    if (deadlineDisplay) {
+                        deadlineDisplay.textContent = `انتهى الديدلاين · ${info.text}`;
+                        deadlineDisplay.className = 'text-xs font-bold text-gray-200 leading-snug truncate';
+                    }
+                    if (badge) {
+                        badge.textContent = 'انتهى الموعد';
+                        badge.className = 'shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30';
+                    }
+                    if (bar) bar.className = 'absolute inset-y-0 right-0 w-1.5 bg-rose-500';
                 }
-                if (deadlineSubtitle) deadlineSubtitle.classList.add('hidden');
-                if (countdownWrapper) countdownWrapper.classList.add('hidden');
-                if (deadlineDisplay) {
-                    deadlineDisplay.textContent = `انتهى الديدلاين · ${info.text}`;
-                    deadlineDisplay.className = 'text-xs font-bold text-gray-200 leading-snug truncate';
-                }
-
-                if (badge) {
-                    badge.textContent = 'انتهى الموعد';
-                    badge.className = 'shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30';
-                }
-                if (bar) bar.className = 'absolute inset-y-0 right-0 w-1.5 bg-rose-500';
             }
         }
 
@@ -3384,12 +3444,12 @@
             const nowMs = Date.now();
             const gwNum = getGwNumberFromId(state.activeGwId);
             if (currentTab === 'matches') {
-                if (nowMs - (matchesUiState.lastSyncByGw[state.activeGwId] || 0) > 12000) {
+                if (nowMs - (matchesUiState.lastSyncByGw[state.activeGwId] || 0) >= LIVE_AUTO_POLL_MS) {
                     maybeAutoSyncActiveGameweekScores(nowMs);
                 }
             }
             if (currentTab === 'leaderboard') {
-                const staleLive = gwNum && (nowMs - (fantasyUiState.lastLiveSyncByGw[gwNum] || 0) > 12000);
+                const staleLive = gwNum && (nowMs - (fantasyUiState.lastLiveSyncByGw[gwNum] || 0) >= LIVE_AUTO_POLL_MS);
                 if (staleLive || !fplCatalog.liveByGw.has(gwNum)) {
                     ensureFantasyLiveForSubmittedGws({ forceRefresh: Boolean(staleLive) }).then(() => renderLeaderboard());
                 }
@@ -3398,7 +3458,7 @@
             }
             if (currentTab === 'fantasy') {
                 const liveMeta = gwNum ? fplCacheMeta.get(getFplCacheDocId('live', gwNum)) : null;
-                const staleOrNotLive = !liveMeta || liveMeta.source !== 'live' || (nowMs - (liveMeta.syncedAtMs || 0) > 15000);
+                const staleOrNotLive = !liveMeta || (nowMs - (liveMeta.syncedAtMs || 0) >= LIVE_AUTO_POLL_MS);
                 ensureFantasyCatalogAndLive(gwNum, { forceRefresh: staleOrNotLive, refreshCatalog: !fplCatalog.isLoaded });
                 renderFantasyTab();
             }
@@ -4983,7 +5043,7 @@
                 return `b:${evSig}:${ptsSum}`;
             }
             if (kind === 'fixtures') {
-                return 'f:' + (compactPayload.fixtures || []).map(f => `${f.id}:${f.started ? 1 : 0}${f.finished ? 1 : 0}${f.finished_provisional ? 1 : 0}:${f.team_h_score ?? '-'}-${f.team_a_score ?? '-'}`).join('|');
+                return 'f:' + (compactPayload.fixtures || []).map(f => `${f.id}:${f.started ? 1 : 0}${f.finished ? 1 : 0}${f.finished_provisional ? 1 : 0}:${f.minutes || 0}:${f.team_h_score ?? '-'}-${f.team_a_score ?? '-'}`).join('|');
             }
             if (kind === 'live') {
                 return 'l:' + (compactPayload.elements || []).map(el => `${el.id}:${el.stats?.minutes || 0}:${el.stats?.total_points || 0}:${el.stats?.bonus || 0}`).join('|');
@@ -4992,10 +5052,10 @@
         }
 
         async function saveFplCacheToFirestore(kind, eventNum, rawData, { force = false } = {}) {
-            // Only verified Admin persists fallback FPL snapshots to Firestore, with strict throttling & dedup to protect daily free-tier write units.
-            if (firestoreQuotaExhausted || !isVerifiedAdmin() || !db || !cloudLeague) return;
+            // Any client reaching live FPL API shares compact diffs to Firestore fplCache at most once per minute (safe within free tier) so all Safari/external users stay live in real time.
+            if (firestoreQuotaExhausted || !db || !cloudLeague) return;
             if (kind === 'fixtures' && eventNum) {
-                const existingAll = cloudFplCache.get('fixtures')?.payload?.fixtures;
+                const existingAll = cloudFplCache.get('fixtures')?.payload?.fixtures || cachedPlSeasonData?.fixtures;
                 if (Array.isArray(existingAll) && existingAll.length >= 20 && Array.isArray(rawData) && rawData.length > 0) {
                     const byId = new Map(existingAll.map(f => [Number(f.id), f]));
                     rawData.forEach(f => byId.set(Number(f.id), f));
@@ -5008,11 +5068,9 @@
             const cacheId = getFplCacheDocId(kind, eventNum);
             if (!cacheId) return;
 
-            const minCooldownMs = kind === 'bootstrap'
-                ? (6 * 60 * 60 * 1000)
-                : (kind === 'fixtures' ? (30 * 60 * 1000) : (15 * 60 * 1000));
-            const manualMinMs = kind === 'bootstrap' ? (30 * 60 * 1000) : (5 * 60 * 1000);
-            const effectiveCooldown = force ? manualMinMs : minCooldownMs;
+            const effectiveCooldown = kind === 'bootstrap'
+                ? (5 * 60 * 1000)
+                : (force ? 45000 : LIVE_AUTO_POLL_MS);
 
             const now = Date.now();
             const lastWrite = lastFplCacheWriteAt.get(cacheId) || 0;
@@ -5056,27 +5114,40 @@
                         updatedByUid: uid,
                         updatedAt: serverTimestamp()
                     });
+                    cloudFplCache.set(cacheId, { ...existingDoc, payload: compactPayload, syncedAtMs });
                 } else {
                     const snap = await getDocFromServer(cacheRef).catch(() => null);
                     if (snap && snap.exists()) {
-                        const serverSynced = Number(snap.data()?.syncedAtMs || 0);
+                        const serverData = snap.data();
+                        const serverSynced = Number(serverData?.syncedAtMs || 0);
+                        const serverSig = serverData?.payload ? computeFplCacheSignature(kind, serverData.payload) : '';
+                        cloudFplCache.set(cacheId, serverData);
+                        if ((now - serverSynced < effectiveCooldown) || (sig && serverSig && sig === serverSig)) {
+                            return;
+                        }
+                        const nextSyncedAt = Math.max(syncedAtMs, serverSynced + 1);
                         await updateDoc(cacheRef, {
                             payload: compactPayload,
-                            syncedAtMs: Math.max(syncedAtMs, serverSynced + 1),
+                            syncedAtMs: nextSyncedAt,
                             updatedByUid: uid,
                             updatedAt: serverTimestamp()
                         });
+                        cloudFplCache.set(cacheId, { ...serverData, payload: compactPayload, syncedAtMs: nextSyncedAt });
                     } else {
-                        await setDoc(cacheRef, {
+                        const newDoc = {
                             kind,
                             gwNumber,
                             syncedAtMs,
                             payload: compactPayload,
                             isPublicLeague: true,
-                            updatedByUid: uid,
+                            updatedByUid: uid
+                        };
+                        await setDoc(cacheRef, {
+                            ...newDoc,
                             createdAt: serverTimestamp(),
                             updatedAt: serverTimestamp()
                         });
+                        cloudFplCache.set(cacheId, newDoc);
                     }
                 }
             } catch (err) {
@@ -5093,30 +5164,54 @@
             const fixDoc = cloudFplCache.get('fixtures');
             let changed = false;
 
-            if (bootDoc?.payload && Array.isArray(bootDoc.payload.elements) && Array.isArray(bootDoc.payload.teams)) {
-                const memBootMeta = fplCacheMeta.get('bootstrap');
-                const cachedSyncMs = Number(bootDoc.syncedAtMs || 0);
-                if (!cachedPlSeasonData?.bootstrap || (memBootMeta?.source !== 'live' && cachedSyncMs >= (memBootMeta?.syncedAtMs || 0))) {
-                    const cachedFixArr = Array.isArray(fixDoc?.payload?.fixtures)
-                        ? fixDoc.payload.fixtures
-                        : (cachedPlSeasonData?.fixtures || []);
+            const memBootMeta = fplCacheMeta.get('bootstrap');
+            const bootSyncMs = Number(bootDoc?.syncedAtMs || 0);
+            const hasBootPayload = Boolean(bootDoc?.payload && Array.isArray(bootDoc.payload.elements) && Array.isArray(bootDoc.payload.teams));
+            const shouldApplyBoot = hasBootPayload && (
+                !cachedPlSeasonData?.bootstrap ||
+                bootSyncMs > Number(memBootMeta?.syncedAtMs || 0)
+            );
+
+            const memFixMeta = fplCacheMeta.get('fixtures');
+            const fixSyncMs = Number(fixDoc?.syncedAtMs || 0);
+            const hasFixPayload = Boolean(fixDoc?.payload && Array.isArray(fixDoc.payload.fixtures) && fixDoc.payload.fixtures.length > 0);
+            const shouldApplyFix = hasFixPayload && (
+                !Array.isArray(cachedPlSeasonData?.fixtures) ||
+                cachedPlSeasonData.fixtures.length === 0 ||
+                fixSyncMs > Number(memFixMeta?.syncedAtMs || 0)
+            );
+
+            if (shouldApplyBoot || shouldApplyFix) {
+                const nextBootstrap = shouldApplyBoot ? bootDoc.payload : cachedPlSeasonData?.bootstrap;
+                const nextFixtures = shouldApplyFix
+                    ? fixDoc.payload.fixtures
+                    : (cachedPlSeasonData?.fixtures || (hasFixPayload ? fixDoc.payload.fixtures : []));
+
+                if (nextBootstrap) {
                     cachedPlSeasonData = {
-                        bootstrap: bootDoc.payload,
-                        fixtures: cachedFixArr
+                        bootstrap: nextBootstrap,
+                        fixtures: nextFixtures
                     };
-                    fplCacheMeta.set('bootstrap', { source: 'cache', syncedAtMs: cachedSyncMs });
-                    if (Array.isArray(fixDoc?.payload?.fixtures)) {
-                        fplCacheMeta.set('fixtures', { source: 'cache', syncedAtMs: Number(fixDoc.syncedAtMs || cachedSyncMs) });
+                    if (shouldApplyBoot) {
+                        fplCacheMeta.set('bootstrap', { source: 'cache', syncedAtMs: bootSyncMs });
                     }
-                    buildPlCatalogFromBootstrap(bootDoc.payload, cachedFixArr);
+                    if (shouldApplyFix) {
+                        fplCacheMeta.set('fixtures', { source: 'cache', syncedAtMs: fixSyncMs });
+                    }
+                    buildPlCatalogFromBootstrap(nextBootstrap, nextFixtures);
+                    const curGwNum = getGwNumberFromId(state?.activeGwId);
+                    if (curGwNum && fplCatalog.fixturesByEvent.has(curGwNum)) {
+                        cachedLiveFixturesByGw.set(curGwNum, fplCatalog.fixturesByEvent.get(curGwNum));
+                    }
                     if (!fplStatsState.isManualEdit) {
-                        applyFplBootstrapToStats(bootDoc.payload, cachedFixArr.length > 0 ? cachedFixArr : null, {
+                        applyFplBootstrapToStats(nextBootstrap, nextFixtures.length > 0 ? nextFixtures : null, {
                             source: 'cache',
-                            syncedAtMs: cachedSyncMs
+                            syncedAtMs: Math.max(bootSyncMs, fixSyncMs) || Date.now()
                         });
                     }
-                    if (cachedFixArr.length > 0) {
+                    if (nextFixtures.length > 0) {
                         mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: true });
+                        applyCachedLiveFixturesOverlayToState();
                     }
                     changed = true;
                 }
@@ -5128,7 +5223,7 @@
                     if (gwNum >= 1 && gwNum <= 38) {
                         const memLiveMeta = fplCacheMeta.get(cacheId);
                         const cachedSyncMs = Number(docData.syncedAtMs || 0);
-                        if (!fplCatalog.liveByGw.has(gwNum) || (memLiveMeta?.source !== 'live' && cachedSyncMs >= (memLiveMeta?.syncedAtMs || 0))) {
+                        if (!fplCatalog.liveByGw.has(gwNum) || cachedSyncMs > Number(memLiveMeta?.syncedAtMs || 0)) {
                             const map = new Map();
                             docData.payload.elements.forEach(el => {
                                 map.set(Number(el.id), {
@@ -5145,6 +5240,7 @@
             });
 
             if (changed) {
+                saveQuickPlCacheToLocalStorage();
                 renderAll();
                 maybeSyncAdminFantasyLockedPoints();
             }
@@ -5178,124 +5274,146 @@
             }
         }
 
+        const inFlightPlFetches = new Map();
         async function fetchPlApiJsonWithMeta(kind, eventNum = null, { forceRefresh = false } = {}) {
-            const params = new URLSearchParams();
-            if (kind === 'fixtures' && eventNum) {
-                params.set('event', String(eventNum));
-            }
-            if (forceRefresh) {
-                params.set('refresh', '1');
-                params.set('_', String(Date.now()));
-            }
-            params.set('compact', '1');
-            const localQs = params.toString() ? `?${params.toString()}` : '';
-            let localUrl = `/api/fpl/bootstrap${localQs}`;
-            let upstreamUrl = 'https://fantasy.premierleague.com/api/bootstrap-static/';
-            if (kind === 'fixtures') {
-                const upstreamQs = eventNum ? `?event=${encodeURIComponent(eventNum)}` : '';
-                localUrl = `/api/fpl/fixtures${localQs}`;
-                upstreamUrl = `https://fantasy.premierleague.com/api/fixtures/${upstreamQs}`;
-            } else if (kind === 'live') {
-                const ev = Math.max(1, Math.min(38, Number(eventNum) || 1));
-                localUrl = `/api/fpl/event/${ev}/live${localQs}`;
-                upstreamUrl = `https://fantasy.premierleague.com/api/event/${ev}/live/`;
-            }
+            const reqKey = `${kind}:${eventNum || 'all'}`;
+            const existingPending = inFlightPlFetches.get(reqKey);
+            if (existingPending) return existingPending;
 
-            const cacheId = getFplCacheDocId(kind, eventNum);
-            const metaKey = getLocalFplMetaKey(kind, eventNum);
-            const recordMeta = (source, syncedAtMs) => {
-                if (metaKey) fplCacheMeta.set(metaKey, { source, syncedAtMs });
-                if (cacheId && cacheId !== metaKey && !eventNum) {
-                    fplCacheMeta.set(cacheId, { source, syncedAtMs });
+            const runPromise = (async () => {
+                const params = new URLSearchParams();
+                if (kind === 'fixtures' && eventNum) {
+                    params.set('event', String(eventNum));
                 }
-            };
+                if (forceRefresh) {
+                    params.set('refresh', '1');
+                    params.set('_', String(Date.now()));
+                }
+                params.set('compact', '1');
+                const localQs = params.toString() ? `?${params.toString()}` : '';
+                let localUrl = `/api/fpl/bootstrap${localQs}`;
+                let upstreamUrl = 'https://fantasy.premierleague.com/api/bootstrap-static/';
+                if (kind === 'fixtures') {
+                    const upstreamQs = eventNum ? `?event=${encodeURIComponent(eventNum)}` : '';
+                    localUrl = `/api/fpl/fixtures${localQs}`;
+                    upstreamUrl = `https://fantasy.premierleague.com/api/fixtures/${upstreamQs}`;
+                } else if (kind === 'live') {
+                    const ev = Math.max(1, Math.min(38, Number(eventNum) || 1));
+                    localUrl = `/api/fpl/event/${ev}/live${localQs}`;
+                    upstreamUrl = `https://fantasy.premierleague.com/api/event/${ev}/live/`;
+                }
 
-            // Tier 1: Same-origin Node /api/fpl/* proxy (bypass browser HTTP cache + 1 fast retry)
-            for (let attempt = 0; attempt < 2; attempt++) {
-                try {
-                    const data = await fetchJsonWithTimeout(localUrl, 12000, { cache: 'no-store' });
-                    if (!isValidPlApiShape(kind, data)) throw new Error('Invalid local FPL payload');
-                    const syncedAtMs = Date.now();
-                    recordMeta('live', syncedAtMs);
-                    if (isVerifiedAdmin() && !firestoreQuotaExhausted && forceRefresh) {
-                        saveFplCacheToFirestore(kind, eventNum, data, { force: false });
+                const cacheId = getFplCacheDocId(kind, eventNum);
+                const metaKey = getLocalFplMetaKey(kind, eventNum);
+                const recordMeta = (source, syncedAtMs) => {
+                    if (metaKey) fplCacheMeta.set(metaKey, { source, syncedAtMs });
+                    if (cacheId && cacheId !== metaKey && !eventNum) {
+                        fplCacheMeta.set(cacheId, { source, syncedAtMs });
                     }
-                    return { data, source: 'live', syncedAtMs };
-                } catch {
-                    if (attempt === 0) {
-                        await new Promise(r => setTimeout(r, 350));
-                    }
-                }
-            }
+                };
 
-            // Tier 2: Fast CORS proxy fallback if same-origin proxy is unavailable
-            const proxyConfigs = [
-                { url: `https://api.allorigins.win/raw?url=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
-                { url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(upstreamUrl)}`, wrapped: false }
-            ];
-            try {
-                const data = await Promise.any(proxyConfigs.map(async (proxy) => {
-                    const resJson = await fetchJsonWithTimeout(proxy.url, 4500, { cache: 'no-store' });
-                    const parsed = proxy.wrapped ? JSON.parse(resJson?.contents || 'null') : resJson;
-                    if (!isValidPlApiShape(kind, parsed)) throw new Error('Invalid proxy FPL payload');
-                    return parsed;
-                }));
-                const syncedAtMs = Date.now();
-                recordMeta('live', syncedAtMs);
-                if (isVerifiedAdmin() && !firestoreQuotaExhausted && forceRefresh) {
-                    saveFplCacheToFirestore(kind, eventNum, data, { force: false });
-                }
-                return { data, source: 'live', syncedAtMs };
-            } catch {
-                // Fall through fast to Tier 3 Shared Firestore Live Cache
-            }
-
-            // Tier 3: Shared Firestore Live Cache
-            if (cacheId) {
-                let cachedDoc = cloudFplCache.get(cacheId) || null;
-                if (!cachedDoc && db) {
+                // Tier 1: Same-origin Node /api/fpl/* proxy
+                for (let attempt = 0; attempt < 2; attempt++) {
                     try {
-                        const snap = await getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'fplCache', cacheId));
-                        if (snap.exists()) {
-                            cachedDoc = snap.data();
-                            cloudFplCache.set(cacheId, cachedDoc);
+                        const data = await fetchJsonWithTimeout(localUrl, 8000, { cache: 'no-store', credentials: 'same-origin' });
+                        if (!isValidPlApiShape(kind, data)) throw new Error('Invalid local FPL payload');
+                        const syncedAtMs = Date.now();
+                        recordMeta('live', syncedAtMs);
+                        saveFplCacheToFirestore(kind, eventNum, data, { force: forceRefresh });
+                        return { data, source: 'live', syncedAtMs };
+                    } catch {
+                        if (attempt === 0) {
+                            await new Promise(r => setTimeout(r, 250));
                         }
-                    } catch (fsErr) {
-                        // Ignore Firestore fallback miss
                     }
                 }
-                if (cachedDoc?.payload) {
-                    let cachedData = cachedDoc.payload;
-                    if (kind === 'fixtures') {
-                        const allFix = Array.isArray(cachedDoc.payload.fixtures) ? cachedDoc.payload.fixtures : [];
-                        cachedData = eventNum ? allFix.filter(f => Number(f.event) === Number(eventNum)) : allFix;
+
+                // Tier 2: Fast CORS proxy fallback (skip slow proxy wait if Firestore cache is already fresh within 90s)
+                const existingCloudDoc = cacheId ? cloudFplCache.get(cacheId) : null;
+                const cloudAgeMs = existingCloudDoc?.syncedAtMs ? (Date.now() - Number(existingCloudDoc.syncedAtMs)) : Infinity;
+                if (cloudAgeMs > 90000) {
+                    const proxyConfigs = [
+                        { url: `https://api.allorigins.win/raw?url=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
+                        { url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(upstreamUrl)}`, wrapped: false }
+                    ];
+                    try {
+                        const data = await Promise.any(proxyConfigs.map(async (proxy) => {
+                            const resJson = await fetchJsonWithTimeout(proxy.url, 1800, { cache: 'no-store' });
+                            const parsed = proxy.wrapped ? JSON.parse(resJson?.contents || 'null') : resJson;
+                            if (!isValidPlApiShape(kind, parsed)) throw new Error('Invalid proxy FPL payload');
+                            return parsed;
+                        }));
+                        const syncedAtMs = Date.now();
+                        recordMeta('live', syncedAtMs);
+                        saveFplCacheToFirestore(kind, eventNum, data, { force: forceRefresh });
+                        return { data, source: 'live', syncedAtMs };
+                    } catch {
+                        // Fall through fast to Tier 3 Shared Firestore Live Cache
                     }
-                    if (isValidPlApiShape(kind, cachedData)) {
-                        const syncedAtMs = Number(cachedDoc.syncedAtMs || 0) || null;
-                        recordMeta('cache', syncedAtMs);
-                        return { data: cachedData, source: 'cache', syncedAtMs };
+                }
+
+                // Tier 3: Shared Firestore Live Cache (SDK server read OR direct Firestore REST read for Safari/PWA)
+                if (cacheId) {
+                    let cachedDoc = cloudFplCache.get(cacheId) || null;
+                    const cachedAge = cachedDoc?.syncedAtMs ? (Date.now() - Number(cachedDoc.syncedAtMs)) : Infinity;
+                    if (!cachedDoc || forceRefresh || cachedAge > 55000) {
+                        let freshDoc = null;
+                        if (db) {
+                            try {
+                                const snap = await getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'fplCache', cacheId));
+                                if (snap.exists()) {
+                                    freshDoc = snap.data();
+                                    cloudFplCache.set(cacheId, freshDoc);
+                                }
+                            } catch {}
+                        }
+                        if (!freshDoc) {
+                            freshDoc = await fetchFirestoreFplCacheDocViaRest(cacheId);
+                        }
+                        if (freshDoc && (!cachedDoc || Number(freshDoc.syncedAtMs || 0) >= Number(cachedDoc.syncedAtMs || 0))) {
+                            cachedDoc = freshDoc;
+                        }
                     }
+                    if (cachedDoc?.payload) {
+                        let cachedData = cachedDoc.payload;
+                        if (kind === 'fixtures') {
+                            const allFix = Array.isArray(cachedDoc.payload.fixtures) ? cachedDoc.payload.fixtures : [];
+                            cachedData = eventNum ? allFix.filter(f => Number(f.event) === Number(eventNum)) : allFix;
+                        }
+                        if (isValidPlApiShape(kind, cachedData)) {
+                            const syncedAtMs = Number(cachedDoc.syncedAtMs || 0) || null;
+                            recordMeta('cache', syncedAtMs);
+                            return { data: cachedData, source: 'cache', syncedAtMs };
+                        }
+                    }
+                }
+
+                // Tier 4: Bundled Static Fallback JSONs
+                if (kind === 'bootstrap' || kind === 'fixtures') {
+                    const snapUrl = kind === 'bootstrap' ? '/data/fpl-bootstrap.json' : '/data/fpl-fixtures.json';
+                    try {
+                        const rawSnap = await fetchJsonWithTimeout(snapUrl, 6000);
+                        const snapData = (kind === 'fixtures' && eventNum && Array.isArray(rawSnap))
+                            ? rawSnap.filter(f => Number(f.event) === Number(eventNum))
+                            : rawSnap;
+                        if (isValidPlApiShape(kind, snapData)) {
+                            recordMeta('snapshot', null);
+                            return { data: snapData, source: 'snapshot', syncedAtMs: null };
+                        }
+                    } catch {}
+                }
+
+                throw new Error(`Unable to load FPL ${kind} from API, Firestore cache, or static snapshot`);
+            })();
+
+            inFlightPlFetches.set(reqKey, runPromise);
+            try {
+                return await runPromise;
+            } finally {
+                if (inFlightPlFetches.get(reqKey) === runPromise) {
+                    inFlightPlFetches.delete(reqKey);
                 }
             }
-
-            // Tier 4: Bundled Static Fallback JSONs
-            if (kind === 'bootstrap' || kind === 'fixtures') {
-                const snapUrl = kind === 'bootstrap' ? '/data/fpl-bootstrap.json' : '/data/fpl-fixtures.json';
-                try {
-                    const rawSnap = await fetchJsonWithTimeout(snapUrl, 6000);
-                    const snapData = (kind === 'fixtures' && eventNum && Array.isArray(rawSnap))
-                        ? rawSnap.filter(f => Number(f.event) === Number(eventNum))
-                        : rawSnap;
-                    if (isValidPlApiShape(kind, snapData)) {
-                        recordMeta('snapshot', null);
-                        return { data: snapData, source: 'snapshot', syncedAtMs: null };
-                    }
-                } catch (snapErr) {
-                    // Continue to error
-                }
-            }
-
-            throw new Error(`Unable to load FPL ${kind} from API, Firestore cache, or static snapshot`);
         }
 
         async function fetchPlApiJson(kind, eventNum = null, { forceRefresh = false } = {}) {
@@ -5545,7 +5663,7 @@
                         syncedAtMs: bootRes.syncedAtMs
                     });
                 }
-                mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: false });
+                mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: true });
                 const resolvedActiveGwId = state.activeGwId;
                 const curGwNum = getGwNumberFromId(resolvedActiveGwId);
                 if (curGwNum) {
@@ -5916,9 +6034,12 @@
                 const shouldAlsoFetchFantasyLive = manual
                     || hasLiveFantasyWindowForGw(gwId, gwNum, nowMs)
                     || !fplCatalog.liveByGw.has(gwNum);
-                const livePromise = shouldAlsoFetchFantasyLive && (manual || nowMs - (fantasyUiState.lastLiveSyncByGw[gwNum] || 0) >= 15000)
-                    ? ensureFantasyLiveForGw(gwNum, { forceRefresh: true }).then(() => {
+                let fantasyLiveUpdated = false;
+                const livePromise = shouldAlsoFetchFantasyLive && (manual || nowMs - (fantasyUiState.lastLiveSyncByGw[gwNum] || 0) >= LIVE_AUTO_POLL_MS)
+                    ? ensureFantasyLiveForGw(gwNum, { forceRefresh: true }).then((res) => {
                         fantasyUiState.lastLiveSyncByGw[gwNum] = Date.now();
+                        if (res?.changed) fantasyLiveUpdated = true;
+                        return res;
                     }).catch(() => null)
                     : Promise.resolve(null);
 
@@ -5948,6 +6069,7 @@
                 const actorUid = getActorUid();
                 const batch = canPersistCloud ? writeBatch(db) : null;
                 let updatedCount = 0;
+                let metaChanged = false;
                 let cloudBatchCount = 0;
 
                 localFixtures.forEach((m) => {
@@ -5957,10 +6079,15 @@
 
                     const isStarted = Boolean(apiMatch.started);
                     const isFinished = Boolean(apiMatch.finished || apiMatch.finished_provisional);
+                    const nextMinutes = Number(apiMatch.minutes) || 0;
+                    const prevMeta = liveMatchMeta.get(m.id);
+                    if (!prevMeta || prevMeta.started !== isStarted || prevMeta.finished !== isFinished || prevMeta.minutes !== nextMinutes) {
+                        metaChanged = true;
+                    }
                     liveMatchMeta.set(m.id, {
                         started: isStarted,
                         finished: isFinished,
-                        minutes: Number(apiMatch.minutes) || 0
+                        minutes: nextMinutes
                     });
 
                     if ((isStarted || isFinished) && apiMatch.team_h_score !== null && apiMatch.team_a_score !== null) {
@@ -5998,7 +6125,9 @@
                 }
 
                 saveQuickPlCacheToLocalStorage();
-                renderAll();
+                if (manual || updatedCount > 0 || metaChanged || fantasyLiveUpdated) {
+                    renderAll();
+                }
                 if (manual) {
                     if (fixRes.source === 'cache') {
                         const timeTxt = formatArabicLastSyncTime(fixRes.syncedAtMs);
@@ -7716,11 +7845,12 @@
             if (!gwNum || gwNum < 1 || gwNum > 38) return null;
             const cacheId = getFplCacheDocId('live', gwNum);
             const cachedMeta = fplCacheMeta.get(cacheId) || null;
-            const isFreshLive = cachedMeta?.source === 'live' && cachedMeta?.syncedAtMs && (Date.now() - cachedMeta.syncedAtMs < 15000);
+            const isFreshLive = cachedMeta?.syncedAtMs && (Date.now() - cachedMeta.syncedAtMs < LIVE_AUTO_POLL_MS);
             if (!forceRefresh && fplCatalog.liveByGw.has(gwNum) && isFreshLive) {
-                return { map: fplCatalog.liveByGw.get(gwNum), meta: cachedMeta };
+                return { map: fplCatalog.liveByGw.get(gwNum), meta: cachedMeta, changed: false };
             }
             try {
+                const prevMap = fplCatalog.liveByGw.get(gwNum) || null;
                 const liveRes = await fetchPlApiJsonWithMeta('live', gwNum, { forceRefresh });
                 const liveData = liveRes?.data;
                 if (liveData && Array.isArray(liveData.elements)) {
@@ -7731,14 +7861,26 @@
                             explain: Array.isArray(el.explain) ? el.explain : []
                         });
                     });
+                    let changed = !prevMap || prevMap.size !== map.size;
+                    if (!changed && prevMap) {
+                        for (const [id, entry] of map.entries()) {
+                            const old = prevMap.get(id);
+                            if (!old || Number(old.stats?.minutes || 0) !== Number(entry.stats?.minutes || 0)
+                                || Number(old.stats?.total_points || 0) !== Number(entry.stats?.total_points || 0)
+                                || Number(old.stats?.bonus || 0) !== Number(entry.stats?.bonus || 0)) {
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
                     fplCatalog.liveByGw.set(gwNum, map);
-                    return { map, meta: { source: liveRes.source, syncedAtMs: liveRes.syncedAtMs } };
+                    return { map, meta: { source: liveRes.source, syncedAtMs: liveRes.syncedAtMs }, changed };
                 }
             } catch (err) {
                 console.warn(`Live GW ${gwNum} fetch unavailable:`, err);
             }
             if (fplCatalog.liveByGw.has(gwNum)) {
-                return { map: fplCatalog.liveByGw.get(gwNum), meta: cachedMeta };
+                return { map: fplCatalog.liveByGw.get(gwNum), meta: cachedMeta, changed: false };
             }
             return null;
         }

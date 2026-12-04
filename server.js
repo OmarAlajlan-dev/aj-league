@@ -114,16 +114,16 @@ function compactBootstrapJson(boot) {
   });
 }
 
-function compactFixturesJson(fixs) {
+function compactFixturesArray(fixs) {
   const statKeep = new Set(['goals_scored', 'own_goals', 'assists', 'bonus', 'bps', 'defensive_contribution']);
-  return JSON.stringify((fixs || []).map(f => ({
+  return (fixs || []).slice(0, 420).map(f => ({
     id: Number(f.id),
-    event: f.event ?? null,
+    event: f.event !== null && f.event !== undefined ? Number(f.event) : null,
     kickoff_time: f.kickoff_time || null,
     team_h: Number(f.team_h),
     team_a: Number(f.team_a),
-    team_h_score: f.team_h_score ?? null,
-    team_a_score: f.team_a_score ?? null,
+    team_h_score: f.team_h_score !== null && f.team_h_score !== undefined ? Number(f.team_h_score) : null,
+    team_a_score: f.team_a_score !== null && f.team_a_score !== undefined ? Number(f.team_a_score) : null,
     started: Boolean(f.started),
     finished: Boolean(f.finished),
     finished_provisional: Boolean(f.finished_provisional),
@@ -134,18 +134,23 @@ function compactFixturesJson(fixs) {
       .filter(s => s && statKeep.has(s.identifier))
       .map(s => ({
         identifier: String(s.identifier),
-        h: Array.isArray(s.h) ? s.h : [],
-        a: Array.isArray(s.a) ? s.a : []
+        h: Array.isArray(s.h) ? s.h.map(x => ({ element: Number(x.element), value: Number(x.value) })) : [],
+        a: Array.isArray(s.a) ? s.a.map(x => ({ element: Number(x.element), value: Number(x.value) })) : []
       }))
-  })));
+  }));
 }
 
-function compactLiveJson(liveData) {
+function compactFixturesJson(fixs) {
+  return JSON.stringify(compactFixturesArray(fixs));
+}
+
+function compactLiveObj(liveData) {
   const active = (liveData?.elements || [])
     .filter(el => {
       const s = el?.stats || {};
       return Number(s.minutes || 0) > 0 || Number(s.total_points || 0) !== 0;
     })
+    .slice(0, 1000)
     .map(el => {
       const s = el.stats || {};
       return {
@@ -163,7 +168,11 @@ function compactLiveJson(liveData) {
         }
       };
     });
-  return JSON.stringify({ elements: active });
+  return { elements: active };
+}
+
+function compactLiveJson(liveData) {
+  return JSON.stringify(compactLiveObj(liveData));
 }
 
 function buildFplCacheEntry(payloadStr, compactBuilder = null) {
@@ -254,6 +263,186 @@ async function fetchUpstreamFplBuffers(cacheKey, upstreamUrl, ttlMs, forceRefres
 let warmerTimer = null;
 let lastWarmLiveCheckAt = 0;
 
+// Firestore shared fplCache sync so external Safari/Home Screen users get 1-minute live updates even without Studio tabs open
+const SERVER_LEAGUE_ID = 'aj_league_26_27';
+const firestoreCacheSyncState = new Map();
+let cachedFirebaseConfig = undefined;
+
+function getFirebaseConfigSafe() {
+  if (cachedFirebaseConfig !== undefined) return cachedFirebaseConfig;
+  try {
+    const raw = fs.readFileSync(path.join(ROOT_DIR, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed?.projectId && parsed?.firestoreDatabaseId && parsed?.apiKey) {
+      cachedFirebaseConfig = parsed;
+      return cachedFirebaseConfig;
+    }
+  } catch {
+    // No firebase config present
+  }
+  cachedFirebaseConfig = null;
+  return null;
+}
+
+function encodeFirestoreValue(val) {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { integerValue: '0' };
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map(encodeFirestoreValue) } };
+  }
+  if (typeof val === 'object') {
+    const fields = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) fields[k] = encodeFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function decodeFirestoreValue(val) {
+  if (!val || typeof val !== 'object') return null;
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    return Array.isArray(val.arrayValue?.values) ? val.arrayValue.values.map(decodeFirestoreValue) : [];
+  }
+  if ('mapValue' in val) {
+    const out = {};
+    for (const [k, v] of Object.entries(val.mapValue?.fields || {})) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function computeServerFplSignature(kind, compactPayload) {
+  if (!compactPayload) return '';
+  if (kind === 'bootstrap') {
+    const evSig = (compactPayload.events || []).map(e => `${e.id}:${e.finished ? 1 : 0}${e.is_current ? 1 : 0}${e.is_next ? 1 : 0}`).join(',');
+    const ptsSum = (compactPayload.elements || []).reduce((s, el) => s + Number(el.total_points || 0) + Number(el.now_cost || 0), 0);
+    return `b:${evSig}:${ptsSum}`;
+  }
+  if (kind === 'fixtures') {
+    return 'f:' + (compactPayload.fixtures || []).map(f => `${f.id}:${f.started ? 1 : 0}${f.finished ? 1 : 0}${f.finished_provisional ? 1 : 0}:${f.minutes || 0}:${f.team_h_score ?? '-'}-${f.team_a_score ?? '-'}`).join('|');
+  }
+  if (kind === 'live') {
+    return 'l:' + (compactPayload.elements || []).map(el => `${el.id}:${el.stats?.minutes || 0}:${el.stats?.total_points || 0}:${el.stats?.bonus || 0}`).join('|');
+  }
+  return '';
+}
+
+async function syncFplCacheDocToFirestore(kind, gwNumber, compactPayload, cooldownMs = 60 * 1000) {
+  const cfg = getFirebaseConfigSafe();
+  if (!cfg || !compactPayload) return;
+  const cacheId = kind === 'live' ? `live_gw${gwNumber}` : kind;
+  const sig = computeServerFplSignature(kind, compactPayload);
+  if (!sig) return;
+
+  const now = Date.now();
+  let tracker = firestoreCacheSyncState.get(cacheId);
+  const docPath = `projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents/leagues/${SERVER_LEAGUE_ID}/fplCache/${cacheId}`;
+  const docUrl = `https://firestore.googleapis.com/v1/${docPath}?key=${encodeURIComponent(cfg.apiKey)}`;
+
+  if (!tracker) {
+    try {
+      const getRes = await fetch(docUrl, { signal: AbortSignal.timeout(5000) });
+      if (getRes.ok) {
+        const json = await getRes.json();
+        const existingPayload = json?.fields?.payload ? decodeFirestoreValue(json.fields.payload) : null;
+        const existingSyncedAtMs = Number(json?.fields?.syncedAtMs ? decodeFirestoreValue(json.fields.syncedAtMs) : 0);
+        const existingSig = existingPayload ? computeServerFplSignature(kind, existingPayload) : '';
+        tracker = { exists: true, sig: existingSig, syncedAtMs: existingSyncedAtMs, lastWriteAt: existingSyncedAtMs };
+      } else {
+        tracker = { exists: false, sig: '', syncedAtMs: 0, lastWriteAt: 0 };
+      }
+    } catch {
+      return;
+    }
+    firestoreCacheSyncState.set(cacheId, tracker);
+  }
+
+  if (tracker.sig === sig) return;
+  if (now - tracker.lastWriteAt < cooldownMs || now - tracker.syncedAtMs < cooldownMs) return;
+
+  const syncedAtMs = Math.max(now, tracker.syncedAtMs + 1);
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents:commit?key=${encodeURIComponent(cfg.apiKey)}`;
+
+  const writes = [];
+  if (tracker.exists) {
+    writes.push({
+      update: {
+        name: docPath,
+        fields: {
+          payload: encodeFirestoreValue(compactPayload),
+          syncedAtMs: encodeFirestoreValue(syncedAtMs),
+          updatedByUid: encodeFirestoreValue('guest_server_warmer')
+        }
+      },
+      updateMask: { fieldPaths: ['payload', 'syncedAtMs', 'updatedByUid'] },
+      currentDocument: { exists: true }
+    });
+    writes.push({
+      transform: {
+        document: docPath,
+        fieldTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }]
+      }
+    });
+  } else {
+    writes.push({
+      update: {
+        name: docPath,
+        fields: {
+          kind: encodeFirestoreValue(kind),
+          gwNumber: encodeFirestoreValue(gwNumber ?? null),
+          syncedAtMs: encodeFirestoreValue(syncedAtMs),
+          payload: encodeFirestoreValue(compactPayload),
+          isPublicLeague: encodeFirestoreValue(true),
+          updatedByUid: encodeFirestoreValue('guest_server_warmer')
+        }
+      },
+      currentDocument: { exists: false }
+    });
+    writes.push({
+      transform: {
+        document: docPath,
+        fieldTransforms: [
+          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }
+        ]
+      }
+    });
+  }
+
+  try {
+    const commitRes = await fetch(commitUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ writes }),
+      signal: AbortSignal.timeout(8000)
+    });
+    if (commitRes.ok) {
+      tracker.exists = true;
+      tracker.sig = sig;
+      tracker.syncedAtMs = syncedAtMs;
+      tracker.lastWriteAt = now;
+    } else {
+      firestoreCacheSyncState.delete(cacheId);
+    }
+  } catch {
+    // Silent retry on next poll
+  }
+}
+
 async function warmFplCache({ refreshLiveOnly = false } = {}) {
   try {
     const [bootEntry, fixEntry] = await Promise.all([
@@ -267,7 +456,7 @@ async function warmFplCache({ refreshLiveOnly = false } = {}) {
       fetchUpstreamFplEntry(
         'fixtures_all',
         'https://fantasy.premierleague.com/api/fixtures/',
-        refreshLiveOnly ? 60 * 1000 : 25 * 1000,
+        refreshLiveOnly ? 55 * 1000 : 25 * 1000,
         false,
         { compactBuilder: compactFixturesJson }
       )
@@ -277,6 +466,15 @@ async function warmFplCache({ refreshLiveOnly = false } = {}) {
     const curEv = events.find(e => e.is_current && !e.finished)
       || events.find(e => e.is_current)
       || events.find(e => e.is_next);
+
+    if (bootEntry?.parsed) {
+      const compactBoot = JSON.parse(compactBootstrapJson(bootEntry.parsed));
+      await syncFplCacheDocToFirestore('bootstrap', null, compactBoot, 15 * 60 * 1000);
+    }
+    if (Array.isArray(fixEntry?.parsed) && fixEntry.parsed.length > 0) {
+      await syncFplCacheDocToFirestore('fixtures', null, { fixtures: compactFixturesArray(fixEntry.parsed) }, 60 * 1000);
+    }
+
     if (!curEv || !curEv.id) return;
 
     const gwNum = Number(curEv.id);
@@ -290,22 +488,30 @@ async function warmFplCache({ refreshLiveOnly = false } = {}) {
     });
 
     if (!refreshLiveOnly || hasLiveOrWindow) {
-      await Promise.all([
+      const [evFixEntry, liveEntry] = await Promise.all([
         fetchUpstreamFplEntry(
           `fixtures_ev_${gwNum}`,
           `https://fantasy.premierleague.com/api/fixtures/?event=${gwNum}`,
-          18 * 1000,
+          45 * 1000,
           hasLiveOrWindow,
           { compactBuilder: compactFixturesJson }
         ),
         fetchUpstreamFplEntry(
           `event_live_${gwNum}`,
           `https://fantasy.premierleague.com/api/event/${gwNum}/live/`,
-          18 * 1000,
+          45 * 1000,
           hasLiveOrWindow,
           { compactBuilder: compactLiveJson }
         )
       ]);
+      if (Array.isArray(evFixEntry?.parsed) && evFixEntry.parsed.length > 0 && Array.isArray(fixEntry?.parsed)) {
+        const byId = new Map(compactFixturesArray(fixEntry.parsed).map(f => [Number(f.id), f]));
+        compactFixturesArray(evFixEntry.parsed).forEach(f => byId.set(Number(f.id), f));
+        await syncFplCacheDocToFirestore('fixtures', null, { fixtures: [...byId.values()].slice(0, 420) }, 60 * 1000);
+      }
+      if (liveEntry?.parsed) {
+        await syncFplCacheDocToFirestore('live', gwNum, compactLiveObj(liveEntry.parsed), 60 * 1000);
+      }
     }
   } catch {
     // Silent background warm retry next tick
@@ -320,10 +526,10 @@ function startBackgroundFplWarmer() {
   if (warmerTimer) clearInterval(warmerTimer);
   warmerTimer = setInterval(() => {
     const now = Date.now();
-    if (now - lastWarmLiveCheckAt < 18000) return;
+    if (now - lastWarmLiveCheckAt < 45000) return;
     lastWarmLiveCheckAt = now;
     warmFplCache({ refreshLiveOnly: true });
-  }, 20 * 1000);
+  }, 45 * 1000);
 }
 
 function readCachedStaticFile(targetPath, ext, callback) {

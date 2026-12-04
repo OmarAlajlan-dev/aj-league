@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'aj-league-pwa-v1';
+const CACHE_VERSION = 'aj-league-pwa-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
