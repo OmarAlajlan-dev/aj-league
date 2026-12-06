@@ -467,11 +467,13 @@ async function warmFplCache({ refreshLiveOnly = false } = {}) {
       || events.find(e => e.is_current)
       || events.find(e => e.is_next);
 
-    if (bootEntry?.parsed) {
+    const shouldSyncFplFirestore = process.env.ENABLE_FIRESTORE_FPL_CACHE_SYNC === '1';
+
+    if (shouldSyncFplFirestore && bootEntry?.parsed) {
       const compactBoot = JSON.parse(compactBootstrapJson(bootEntry.parsed));
       await syncFplCacheDocToFirestore('bootstrap', null, compactBoot, 15 * 60 * 1000);
     }
-    if (Array.isArray(fixEntry?.parsed) && fixEntry.parsed.length > 0) {
+    if (shouldSyncFplFirestore && Array.isArray(fixEntry?.parsed) && fixEntry.parsed.length > 0) {
       await syncFplCacheDocToFirestore('fixtures', null, { fixtures: compactFixturesArray(fixEntry.parsed) }, 60 * 1000);
     }
 
@@ -504,12 +506,12 @@ async function warmFplCache({ refreshLiveOnly = false } = {}) {
           { compactBuilder: compactLiveJson }
         )
       ]);
-      if (Array.isArray(evFixEntry?.parsed) && evFixEntry.parsed.length > 0 && Array.isArray(fixEntry?.parsed)) {
+      if (shouldSyncFplFirestore && Array.isArray(evFixEntry?.parsed) && evFixEntry.parsed.length > 0 && Array.isArray(fixEntry?.parsed)) {
         const byId = new Map(compactFixturesArray(fixEntry.parsed).map(f => [Number(f.id), f]));
         compactFixturesArray(evFixEntry.parsed).forEach(f => byId.set(Number(f.id), f));
         await syncFplCacheDocToFirestore('fixtures', null, { fixtures: [...byId.values()].slice(0, 420) }, 60 * 1000);
       }
-      if (liveEntry?.parsed) {
+      if (shouldSyncFplFirestore && liveEntry?.parsed) {
         await syncFplCacheDocToFirestore('live', gwNum, compactLiveObj(liveEntry.parsed), 60 * 1000);
       }
     }
