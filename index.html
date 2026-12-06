@@ -95,14 +95,14 @@
         }
 
         html.light {
-            --ios-bg: 241 245 249;
-            --ios-card: 255 255 255;
-            --ios-card-hover: 248 250 252;
-            --ios-surface-2: 241 245 249;
-            --ios-border: 203 213 225;
-            --ios-subtle: 71 85 105;
-            --pl-mint: 5 150 105;
-            --pl-cyan: 2 132 199;
+            --ios-bg: 229 235 242;
+            --ios-card: 239 243 248;
+            --ios-card-hover: 233 239 246;
+            --ios-surface-2: 222 229 238;
+            --ios-border: 196 207 220;
+            --ios-subtle: 82 96 115;
+            --pl-mint: 13 122 95;
+            --pl-cyan: 14 116 144;
         }
 
         * {
@@ -134,7 +134,7 @@
         }
 
         html.light, html.light body {
-            color: #0f172a;
+            color: #1e293b;
             background-image: none;
         }
 
@@ -156,7 +156,7 @@
         }
 
         html.light .ios-header {
-            background: rgba(241, 245, 249, 0.92);
+            background: rgba(229, 235, 242, 0.90);
         }
 
         .ios-tabbar {
@@ -167,7 +167,7 @@
         }
 
         html.light .ios-tabbar {
-            background: rgba(255, 255, 255, 0.96);
+            background: rgba(239, 243, 248, 0.94);
         }
 
         .broadcast-card,
@@ -185,7 +185,12 @@
 
         html.light .broadcast-card,
         html.light .match-card {
-            box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 2px 10px rgba(30, 41, 59, 0.045);
+        }
+
+        html.light .match-card.match-live {
+            border-color: rgba(13, 122, 95, 0.38);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 4px 14px -6px rgba(13, 122, 95, 0.16);
         }
 
         .crest-spotlight {
@@ -200,7 +205,7 @@
             pointer-events: none;
         }
         html.light .crest-spotlight::before {
-            background: radial-gradient(circle, rgba(15, 23, 42, 0.05) 0%, transparent 72%);
+            background: radial-gradient(circle, rgba(30, 41, 59, 0.05) 0%, transparent 72%);
         }
 
         .sheet-handle {
@@ -211,7 +216,7 @@
             margin: 0 auto 10px auto;
         }
         html.light .sheet-handle {
-            background: rgba(15, 23, 42, 0.18);
+            background: rgba(51, 65, 85, 0.22);
         }
 
         @keyframes skeletonShimmer {
@@ -222,28 +227,77 @@
             animation: skeletonShimmer 1.5s ease-in-out infinite;
         }
 
-        /* Light Mode Adaptive Contrast Overrides */
-        html.light .text-white { color: #0f172a; }
+        /* Light Mode Adaptive Comfort & Contrast Overrides */
+        html.light .text-white { color: #1e293b; }
+        html.light .text-gray-100 { color: #1e293b; }
         html.light .text-gray-200,
         html.light .text-gray-300 { color: #334155; }
-        html.light .text-gray-400 { color: #64748b; }
+        html.light .text-gray-400 { color: #526073; }
         html.light .text-emerald-300,
-        html.light .text-emerald-300\/95 { color: #047857; }
-        html.light .bg-emerald-950\/35 { background-color: rgba(16, 185, 129, 0.10); border-color: rgba(5, 150, 105, 0.25); }
-        html.light .text-amber-300 { color: #b45309; }
+        html.light .text-emerald-300\/95 { color: #0f766e; }
+        html.light .bg-emerald-950\/35 { background-color: rgba(13, 122, 95, 0.08); border-color: rgba(13, 122, 95, 0.24); }
+        html.light .text-amber-200,
+        html.light .text-amber-300,
+        html.light .text-amber-400 { color: #9a5b13; }
         html.light .text-rose-300,
-        html.light .text-rose-400 { color: #be123c; }
-        html.light .text-sky-400 { color: #0369a1; }
+        html.light .text-rose-400,
+        html.light .text-rose-400\/80,
+        html.light .text-rose-400\/90,
+        html.light .text-rose-600 { color: #9f2c44; }
+        html.light .text-sky-400 { color: #1d638c; }
+        html.light .text-pl-magenta { color: #9f1249; }
+        html.light .text-pl-purple { color: #4a154b; }
+        html.light .border-pl-magenta { border-color: #9f1249; }
+        html.light .border-pl-magenta\/30,
+        html.light .border-pl-magenta\/35,
+        html.light .border-pl-magenta\/40,
+        html.light .border-pl-magenta\/50 { border-color: rgba(159, 18, 73, 0.28); }
+        html.light .bg-pl-magenta\/15 { background-color: rgba(159, 18, 73, 0.09); }
 
-        /* Soft lavender tints for translucent purple surfaces in Light Mode */
+        /* Softened modal backdrop & neutral surfaces in Light Mode */
+        html.light .bg-black\/80 { background-color: rgba(15, 23, 42, 0.42); }
+        html.light .bg-white\/95 { background-color: rgba(244, 247, 251, 0.96); border-color: rgba(148, 163, 184, 0.35); }
+        html.light .bg-amber-400 { background-color: #c27803; }
+        html.light .bg-pl-mint.text-ios-bg,
+        html.light .bg-pl-cyan.text-ios-bg,
+        html.light .bg-amber-400.text-ios-bg { color: #f8fafc; }
+
+        /* Soft muted lavender tints & podium tones in Light Mode */
         html.light .bg-pl-purple\/30,
         html.light .bg-pl-purple\/40,
+        html.light .bg-pl-purple\/45,
         html.light .bg-pl-purple\/50,
-        html.light .bg-pl-purple\/60 {
-            background-color: rgba(56, 0, 60, 0.10);
+        html.light .bg-pl-purple\/60,
+        html.light .bg-pl-purple\/65,
+        html.light .bg-pl-purple\/70 {
+            background-color: rgba(74, 21, 75, 0.08);
+        }
+        html.light .via-pl-purple\/35 {
+            --tw-gradient-to: rgb(var(--ios-bg) / 0) var(--tw-gradient-to-position);
+            --tw-gradient-stops: var(--tw-gradient-from), rgba(74, 21, 75, 0.07) var(--tw-gradient-via-position), var(--tw-gradient-to);
         }
 
-        /* Keep bright white text on solid dark/accent gradients in Light Mode */
+        /* Deep muted gradients & calm readable contrast on solid badges/buttons in Light Mode */
+        html.light .pl-badge-gradient {
+            background: linear-gradient(135deg, #431847 0%, #5b2460 100%);
+        }
+        html.light .pl-accent-gradient {
+            background: linear-gradient(135deg, #a61e4d 0%, #7a1b45 100%);
+        }
+        html.light .fpl-banner-grad {
+            background: linear-gradient(90deg, #0e7490 0%, #431847 52%, #5b3286 100%);
+        }
+        html.light .bg-pl-purple {
+            background-color: #4a154b;
+        }
+        html.light .bg-rose-500,
+        html.light .bg-rose-600 {
+            background-color: #b8324f;
+        }
+        html.light .bg-emerald-500,
+        html.light .bg-emerald-600 {
+            background-color: #0d7a5f;
+        }
         html.light .pl-accent-gradient,
         html.light .pl-accent-gradient .text-white,
         html.light .pl-badge-gradient,
@@ -256,18 +310,27 @@
         html.light .bg-rose-600,
         html.light .bg-emerald-500,
         html.light .bg-emerald-600 {
-            color: #ffffff;
+            color: #f8fafc;
         }
-        html.light .pl-badge-gradient .text-pl-mint,
+        html.light .pl-badge-gradient .text-pl-mint {
+            color: #99f6e4;
+        }
         html.light .fpl-pitch .text-pl-mint {
-            color: #00ff85;
+            color: #6ee7b7;
+        }
+        html.light .fpl-pitch .bg-white {
+            background-color: #f4f7fb;
+            color: #1e293b;
+        }
+        html.light .fpl-pitch .text-slate-900 {
+            color: #1e293b;
         }
         html.light .fpl-pitch .text-white\/95 {
-            color: rgba(255, 255, 255, 0.95);
+            color: rgba(248, 250, 252, 0.95);
         }
         html.light .fpl-pitch .bg-ios-bg.text-white {
-            background-color: #0b0e14;
-            color: #ffffff;
+            background-color: #1e293b;
+            color: #f8fafc;
         }
 
         .pl-badge-gradient {
@@ -11021,7 +11084,7 @@
             const metaTheme = document.querySelector('meta[name="theme-color"]');
             const isLight = theme === 'light';
             if (metaTheme) {
-                metaTheme.setAttribute('content', isLight ? '#f1f5f9' : '#0b0e14');
+                metaTheme.setAttribute('content', isLight ? '#e5ebf2' : '#0b0e14');
             }
             if (icon) {
                 icon.className = isLight
