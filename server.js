@@ -546,10 +546,15 @@ function readCachedStaticFile(targetPath, ext, callback) {
       callback(null, existing);
       return;
     }
-    fs.readFile(targetPath, (readErr, rawBuf) => {
+    fs.readFile(targetPath, (readErr, fileBuf) => {
       if (readErr) {
         callback(readErr);
         return;
+      }
+      let rawBuf = fileBuf;
+      if (ext === '.html' && path.basename(targetPath) === 'index.html') {
+        const htmlText = fileBuf.toString('utf8').replace('__APP_VERSION__', mtimeKey);
+        rawBuf = Buffer.from(htmlText, 'utf8');
       }
       let gzipBuf = null;
       if (compressibleExts.has(ext) && rawBuf.length >= 256) {

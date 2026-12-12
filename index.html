@@ -13,6 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="Aj League">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="theme-color" content="#090c12">
+    <meta name="app-version" content="__APP_VERSION__">
 
     <title>Aj League Prediction</title>
     <meta name="description" content="توقعات الدوري الإنجليزي وفانتازي Free Hit مباشرة">
@@ -27,6 +28,8 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://a.espncdn.com" crossorigin>
     <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <link rel="dns-prefetch" href="https://firestore.googleapis.com">
     <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js" crossorigin>
     <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js" crossorigin>
@@ -494,7 +497,7 @@
                     <div class="min-w-0 flex-1">
                         <div id="deadline-subtitle" class="text-[11px] text-ios-subtle font-medium">الديدلاين للتوقعات (قبل أول مباراة بساعة ونص)</div>
                         <div id="deadline-display-text" class="text-sm sm:text-base font-bold text-white mt-0.5 leading-snug">
-                            السبت، 21 نوفمبر | 2:00 مساءً
+                            جاري تحميل الجولة الحالية...
                         </div>
                     </div>
                 </div>
@@ -1373,6 +1376,8 @@
         let baseListenersAttached = false;
         let allSeasonCloudLoaded = false;
         let allSeasonCloudLoadPromise = null;
+        let isColdBootPending = false;
+        let coldBootSafetyTimer = null;
         function areAllInitialSnapshotsLoaded() {
             const targetGw = activeScopedGwId || state?.activeGwId;
             return initialSnapshotsLoaded.league &&
@@ -2359,17 +2364,19 @@
                 ? localSelectedGwId
                 : (gwIds.has(upcomingGwId) ? upcomingGwId : (gwIds.has(cloudLeague.activeGwId) ? cloudLeague.activeGwId : (state.gameweeks[0]?.id || 'gw11')));
 
-            if (state.activeGwId && state.activeGwId !== activeScopedGwId) {
+            if (!isColdBootPending && state.activeGwId && state.activeGwId !== activeScopedGwId) {
                 ensureCloudGwLoaded(state.activeGwId, { switchListener: true });
             }
 
             ensureChronologicalSorting();
             renderAll();
-            if (areAllInitialSnapshotsLoaded() || cloudPredictions.size > 0) {
+            if (!isColdBootPending && (areAllInitialSnapshotsLoaded() || cloudPredictions.size > 0)) {
                 saveQuickCloudCacheToLocalStorage();
             }
-            maybeAutoAdvanceWhenEnded(Date.now());
-            maybeAutoSyncActiveGameweekScores(Date.now());
+            if (!isColdBootPending) {
+                maybeAutoAdvanceWhenEnded(Date.now());
+                maybeAutoSyncActiveGameweekScores(Date.now());
+            }
             maybeTriggerAdminSeasonSync();
         }
 
@@ -2666,9 +2673,11 @@
                 );
             }
 
-            const targetGw = localSelectedGwId || state?.activeGwId || getCurrentUpcomingGwId();
-            if (targetGw) {
-                attachScopedGwListeners(targetGw);
+            if (!isColdBootPending) {
+                const targetGw = localSelectedGwId || state?.activeGwId || getCurrentUpcomingGwId();
+                if (targetGw) {
+                    attachScopedGwListeners(targetGw);
+                }
             }
         }
 
@@ -2851,11 +2860,11 @@
         }
 
         let restFastHydrateInFlight = null;
-        async function hydrateCloudViaRestFastPath({ force = false, targetGwId = null } = {}) {
-            const gwId = targetGwId || localSelectedGwId || state?.activeGwId || getCurrentUpcomingGwId();
+        async function hydrateCloudViaRestFastPath({ force = false, targetGwId = null, baseOnly = false } = {}) {
+            const gwId = baseOnly ? null : (targetGwId || localSelectedGwId || state?.activeGwId || getCurrentUpcomingGwId());
             if (!force && areAllInitialSnapshotsLoaded() && (!gwId || loadedCloudGws.has(gwId))) return false;
-            if (restFastHydrateInFlight) return restFastHydrateInFlight;
-            restFastHydrateInFlight = (async () => {
+            if (!baseOnly && restFastHydrateInFlight) return restFastHydrateInFlight;
+            const run = (async () => {
                 try {
                     const cfg = FALLBACK_FIREBASE_CONFIG;
                     const base = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents`;
@@ -2907,17 +2916,20 @@
 
                     if (updated) {
                         rebuildStateFromCloud();
-                        saveQuickCloudCacheToLocalStorage();
+                        if (!isColdBootPending && gwId) {
+                            saveQuickCloudCacheToLocalStorage();
+                        }
                     }
                     return updated;
                 } catch (err) {
                     console.warn('Firestore REST fast-path skipped:', err?.message || err);
                     return false;
                 } finally {
-                    restFastHydrateInFlight = null;
+                    if (!baseOnly) restFastHydrateInFlight = null;
                 }
             })();
-            return restFastHydrateInFlight;
+            if (!baseOnly) restFastHydrateInFlight = run;
+            return run;
         }
 
         async function ensureCloudGwLoaded(gwId, { force = false, switchListener = true } = {}) {
@@ -3072,7 +3084,10 @@
             }
         }
 
-        let initialAppVersion = null;
+        const embeddedMetaVersion = (typeof document !== 'undefined'
+            ? (document.querySelector('meta[name="app-version"]')?.getAttribute('content') || '').trim()
+            : '');
+        let initialAppVersion = (embeddedMetaVersion && embeddedMetaVersion !== '__APP_VERSION__') ? embeddedMetaVersion : null;
         let lastVersionCheckAt = 0;
         const VERSION_RELOAD_GUARD_KEY = 'aj_league_last_reload_ts';
 
@@ -3359,19 +3374,33 @@
             hasBootedApp = true;
             try {
                 updateAuthButtonUI();
-                hydrateQuickPlCacheFromLocalStorage();
-                hydrateQuickCloudCacheFromLocalStorage();
+                const hasQuickPl = hydrateQuickPlCacheFromLocalStorage();
+                const hasQuickCloud = hydrateQuickCloudCacheFromLocalStorage();
+                isColdBootPending = !(hasQuickPl || hasQuickCloud);
                 ensureChronologicalSorting();
                 state.activeGwId = getCurrentUpcomingGwId();
                 populateNewGwSelect();
                 renderAll();
                 startLiveClockAndCountdown();
                 registerPwaServiceWorker();
-                hydrateCloudViaRestFastPath();
+                hydrateCloudViaRestFastPath({ baseOnly: isColdBootPending });
                 initFirebase();
                 checkAppVersionAndAutoReload({ force: true });
                 // Instant non-blocking boot: warm RAM cache + single-GW live scores & live points
                 hydratePlScheduleInMemory({ forceRefresh: false });
+                if (isColdBootPending) {
+                    if (coldBootSafetyTimer) clearTimeout(coldBootSafetyTimer);
+                    coldBootSafetyTimer = setTimeout(() => {
+                        if (!isColdBootPending) return;
+                        isColdBootPending = false;
+                        const fallbackGwId = getCurrentUpcomingGwId();
+                        if (fallbackGwId) {
+                            state.activeGwId = fallbackGwId;
+                            ensureCloudGwLoaded(fallbackGwId, { switchListener: true });
+                        }
+                        renderAll();
+                    }, 3000);
+                }
                 const initialGwNum = getGwNumberFromId(state.activeGwId);
                 if (initialGwNum && cachedPlSeasonData?.bootstrap) {
                     syncLiveScoresFromPlApi({ manual: false, gwId: state.activeGwId, bypassThrottle: true });
@@ -3564,7 +3593,12 @@
                 const gwObj = (state.gameweeks || []).find(g => g.id === gwId);
                 const dlMs = gwObj?.deadlineISO ? Date.parse(gwObj.deadlineISO) : NaN;
                 if (!Number.isNaN(dlMs) && nowMs > dlMs + (4 * 24 * 60 * 60 * 1000)) {
-                    const hasNewerGw = (state.gameweeks || []).some(g => g.number > (gwNum || 0) && ((fixturesMap[g.id] || []).length > 0));
+                    const hasNewerGw = (state.gameweeks || []).some(g => {
+                        if (g.number <= (gwNum || 0)) return false;
+                        if ((fixturesMap[g.id] || []).length > 0) return true;
+                        const gDl = g.deadlineISO ? Date.parse(g.deadlineISO) : NaN;
+                        return !Number.isNaN(gDl) && gDl <= nowMs;
+                    });
                     if (hasNewerGw) return true;
                 }
                 return false;
@@ -3744,6 +3778,32 @@
                 if (!isHydratingSchedule && lastFullScheduleHydrateAt > 0 && nowMs - lastFullScheduleHydrateAt >= 120000) {
                     hydratePlScheduleInMemory({ forceRefresh: false });
                 }
+            }
+            if (isColdBootPending) {
+                const deadlineCard = document.getElementById('deadline-card');
+                const badge = document.getElementById('deadline-status-badge');
+                const bar = document.getElementById('deadline-accent-bar');
+                const deadlineSubtitle = document.getElementById('deadline-subtitle');
+                const deadlineDisplay = document.getElementById('deadline-display-text');
+                const countdownWrapper = document.getElementById('deadline-countdown-wrapper');
+                const hiddenCls = currentTab !== 'matches' ? ' hidden' : '';
+                const vKey = `cold_pending|${currentTab}`;
+                if (lastDeadlineVisualKey !== vKey) {
+                    lastDeadlineVisualKey = vKey;
+                    if (deadlineCard) deadlineCard.className = `broadcast-card rounded-2xl px-3.5 py-2.5 pr-4 space-y-2 relative overflow-hidden${hiddenCls}`;
+                    if (deadlineSubtitle) deadlineSubtitle.classList.add('hidden');
+                    if (countdownWrapper) countdownWrapper.classList.add('hidden');
+                    if (deadlineDisplay) {
+                        deadlineDisplay.textContent = 'جاري تحميل الجولة الحالية...';
+                        deadlineDisplay.className = 'text-xs font-bold text-gray-300 leading-snug';
+                    }
+                    if (badge) {
+                        badge.textContent = 'جاري التحميل';
+                        badge.className = 'shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-ios-bg text-ios-subtle border border-ios-border';
+                    }
+                    if (bar) bar.className = 'absolute inset-y-0 right-0 w-1.5 bg-ios-subtle';
+                }
+                return;
             }
             maybeAutoAdvanceWhenEnded(nowMs);
             maybeAutoSyncActiveGameweekScores(nowMs);
@@ -3999,6 +4059,15 @@
         function renderGameweekPills() {
             const container = document.getElementById('gw-pills-container');
             if (!container) return;
+            if (isColdBootPending) {
+                if (container.dataset.renderKey !== 'cold_pending') {
+                    container.dataset.renderKey = 'cold_pending';
+                    container.innerHTML = Array.from({ length: 5 }).map(() => `
+                        <span class="min-h-[44px] w-20 shrink-0 rounded-xl bg-ios-card border border-ios-border skeleton-pulse"></span>
+                    `).join('');
+                }
+                return;
+            }
             const { currentGwId, nextGwId } = getCurrentAndNextGwIds();
             const renderKey = `${state.activeGwId}|${currentGwId}|${nextGwId || ''}|${state.gameweeks.map(g => `${g.id}:${isGameweekEnded(g.id) ? 1 : 0}`).join(',')}`;
 
@@ -4066,7 +4135,7 @@
         function renderDeadlineBanner() {
             const info = getGameweekDeadlineInfo(state.activeGwId);
             const displayEl = document.getElementById('deadline-display-text');
-            if (displayEl) displayEl.textContent = info.text;
+            if (displayEl) displayEl.textContent = isColdBootPending ? 'جاري تحميل الجولة الحالية...' : info.text;
             updateLiveClockAndCountdown();
         }
 
@@ -4374,8 +4443,8 @@
                     }
                 };
 
-                if (fixtures.length === 0) {
-                    if (!areAllInitialSnapshotsLoaded()) {
+                if (isColdBootPending || fixtures.length === 0) {
+                    if (isColdBootPending || !areAllInitialSnapshotsLoaded()) {
                         const skeletonHtml = Array.from({ length: 4 }).map(() => `
                             <div class="broadcast-card rounded-2xl p-4 space-y-3 skeleton-pulse">
                                 <div class="flex justify-between"><span class="h-3 w-10 rounded bg-ios-border"></span><span class="h-3 w-24 rounded bg-ios-border"></span></div>
@@ -6163,7 +6232,7 @@
                 ];
                 try {
                     const data = await Promise.any(proxyConfigs.map(async (proxy) => {
-                        const resJson = await fetchJsonWithTimeout(proxy.url, 1800, { cache: 'no-store' });
+                        const resJson = await fetchJsonWithTimeout(proxy.url, 6000, { cache: 'no-store' });
                         const parsed = proxy.wrapped ? JSON.parse(resJson?.contents || 'null') : resJson;
                         if (!isValidPlApiShape(kind, parsed)) throw new Error('Invalid proxy FPL payload');
                         return parsed;
@@ -6464,7 +6533,22 @@
                             if (!cachedPlSeasonData?.bootstrap && isValidPlApiShape('bootstrap', snapBoot) && isValidPlApiShape('fixtures', snapFix)) {
                                 cachedPlSeasonData = { bootstrap: snapBoot, fixtures: snapFix };
                                 buildPlCatalogFromBootstrap(snapBoot, snapFix);
-                                mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: false });
+                                mergePlSeasonDataIntoState(cachedPlSeasonData, { skipRender: true });
+                                syncOpeningGameweekIfNotManual();
+                                if (state.activeGwId && !loadedCloudGws.has(state.activeGwId)) {
+                                    await Promise.race([
+                                        ensureCloudGwLoaded(state.activeGwId, { switchListener: true }),
+                                        new Promise(r => setTimeout(r, 1500))
+                                    ]);
+                                }
+                                if (isColdBootPending) {
+                                    isColdBootPending = false;
+                                    if (coldBootSafetyTimer) {
+                                        clearTimeout(coldBootSafetyTimer);
+                                        coldBootSafetyTimer = null;
+                                    }
+                                }
+                                renderAll();
                             }
                         } catch {}
                     }, 650);
@@ -6494,18 +6578,38 @@
                     const evFix = fplCatalog.fixturesByEvent.get(curGwNum) || [];
                     if (evFix.length > 0) cachedLiveFixturesByGw.set(curGwNum, evFix);
                 }
-                maybeTriggerAdminSeasonSync();
-                if (resolvedActiveGwId && !matchesUiState.lastSyncByGw[resolvedActiveGwId]) {
-                    syncLiveScoresFromPlApi({ manual: false, gwId: resolvedActiveGwId, bypassThrottle: true });
+                const cloudGwWaitPromise = (resolvedActiveGwId && !loadedCloudGws.has(resolvedActiveGwId))
+                    ? Promise.race([
+                        ensureCloudGwLoaded(resolvedActiveGwId, { switchListener: true }),
+                        new Promise(r => setTimeout(r, 2500))
+                    ])
+                    : Promise.resolve(true);
+                const liveScoresPromise = (resolvedActiveGwId && !matchesUiState.lastSyncByGw[resolvedActiveGwId])
+                    ? syncLiveScoresFromPlApi({ manual: false, gwId: resolvedActiveGwId, bypassThrottle: true })
+                    : Promise.resolve();
+                await cloudGwWaitPromise;
+                if (isColdBootPending) {
+                    isColdBootPending = false;
+                    if (coldBootSafetyTimer) {
+                        clearTimeout(coldBootSafetyTimer);
+                        coldBootSafetyTimer = null;
+                    }
                 }
+                maybeTriggerAdminSeasonSync();
                 if (currentTab === 'fantasy' || currentTab === 'leaderboard') {
                     await ensureFantasyLiveForSubmittedGws({ forceRefresh });
                 }
                 saveQuickPlCacheToLocalStorage();
+                saveQuickCloudCacheToLocalStorage();
                 renderAll();
                 maybeSyncAdminFantasyLockedPoints();
+                await liveScoresPromise;
             } catch (err) {
                 console.warn('PL full schedule hydration skipped:', err);
+                if (isColdBootPending) {
+                    isColdBootPending = false;
+                    renderAll();
+                }
             } finally {
                 isHydratingSchedule = false;
             }
@@ -11112,8 +11216,10 @@
                     logoEl.src = cachedUrl;
                 }
                 logoEl.style.mixBlendMode = 'normal';
+                logoEl.style.opacity = '1';
             } else {
                 logoEl.style.mixBlendMode = theme === 'light' ? 'normal' : 'lighten';
+                logoEl.style.opacity = theme === 'light' ? '0' : '1';
             }
         }
 
