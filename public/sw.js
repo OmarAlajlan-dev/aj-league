@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'aj-league-pwa-v4';
+const CACHE_VERSION = 'aj-league-pwa-v5';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -50,7 +50,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req, { cache: 'no-store' })
         .then((res) => {
-          if (res && res.ok) {
+          if (res && res.ok && !res.redirected && !res.url.includes('__cookie_check')) {
             const copy = res.clone();
             caches.open(CACHE_VERSION).then((c) => c.put('/', copy)).catch(() => {});
           }

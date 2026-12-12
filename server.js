@@ -389,13 +389,10 @@ async function syncFplCacheDocToFirestore(kind, gwNumber, compactPayload, cooldo
         }
       },
       updateMask: { fieldPaths: ['payload', 'syncedAtMs', 'updatedByUid'] },
+      updateTransforms: [
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }
+      ],
       currentDocument: { exists: true }
-    });
-    writes.push({
-      transform: {
-        document: docPath,
-        fieldTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }]
-      }
     });
   } else {
     writes.push({
@@ -410,16 +407,11 @@ async function syncFplCacheDocToFirestore(kind, gwNumber, compactPayload, cooldo
           updatedByUid: encodeFirestoreValue('guest_server_warmer')
         }
       },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }
+      ],
       currentDocument: { exists: false }
-    });
-    writes.push({
-      transform: {
-        document: docPath,
-        fieldTransforms: [
-          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
-          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }
-        ]
-      }
     });
   }
 
@@ -436,10 +428,12 @@ async function syncFplCacheDocToFirestore(kind, gwNumber, compactPayload, cooldo
       tracker.syncedAtMs = syncedAtMs;
       tracker.lastWriteAt = now;
     } else {
+      const errText = await commitRes.text().catch(() => '');
+      console.warn(`[fpl-sync] ${cacheId} commit HTTP ${commitRes.status}: ${errText.slice(0, 240)}`);
       firestoreCacheSyncState.delete(cacheId);
     }
-  } catch {
-    // Silent retry on next poll
+  } catch (err) {
+    console.warn(`[fpl-sync] ${cacheId} commit error:`, err?.message || err);
   }
 }
 
@@ -449,7 +443,7 @@ async function warmFplCache({ refreshLiveOnly = false } = {}) {
       fetchUpstreamFplEntry(
         'bootstrap',
         'https://fantasy.premierleague.com/api/bootstrap-static/',
-        2 * 60 * 1000,
+        refreshLiveOnly ? 10 * 60 * 1000 : 2 * 60 * 1000,
         false,
         { compactBuilder: compactBootstrapJson }
       ),
@@ -467,21 +461,14 @@ async function warmFplCache({ refreshLiveOnly = false } = {}) {
       || events.find(e => e.is_current)
       || events.find(e => e.is_next);
 
-    const shouldSyncFplFirestore = process.env.ENABLE_FIRESTORE_FPL_CACHE_SYNC === '1';
-
-    if (shouldSyncFplFirestore && bootEntry?.parsed) {
-      const compactBoot = JSON.parse(compactBootstrapJson(bootEntry.parsed));
-      await syncFplCacheDocToFirestore('bootstrap', null, compactBoot, 15 * 60 * 1000);
-    }
-    if (shouldSyncFplFirestore && Array.isArray(fixEntry?.parsed) && fixEntry.parsed.length > 0) {
-      await syncFplCacheDocToFirestore('fixtures', null, { fixtures: compactFixturesArray(fixEntry.parsed) }, 60 * 1000);
-    }
-
+    const shouldSyncFplFirestore = process.env.DISABLE_FIRESTORE_FPL_CACHE_SYNC !== '1';
     if (!curEv || !curEv.id) return;
 
     const gwNum = Number(curEv.id);
     const allFix = Array.isArray(fixEntry?.parsed) ? fixEntry.parsed : [];
     const evFix = allFix.filter(f => Number(f.event) === gwNum);
+    let activeGwFixtures = evFix.length > 0 ? compactFixturesArray(evFix) : [];
+
     const nowMs = Date.now();
     const hasLiveOrWindow = evFix.some(f => {
       if (f.started && !f.finished) return true;
@@ -506,14 +493,16 @@ async function warmFplCache({ refreshLiveOnly = false } = {}) {
           { compactBuilder: compactLiveJson }
         )
       ]);
-      if (shouldSyncFplFirestore && Array.isArray(evFixEntry?.parsed) && evFixEntry.parsed.length > 0 && Array.isArray(fixEntry?.parsed)) {
-        const byId = new Map(compactFixturesArray(fixEntry.parsed).map(f => [Number(f.id), f]));
-        compactFixturesArray(evFixEntry.parsed).forEach(f => byId.set(Number(f.id), f));
-        await syncFplCacheDocToFirestore('fixtures', null, { fixtures: [...byId.values()].slice(0, 420) }, 60 * 1000);
+      if (Array.isArray(evFixEntry?.parsed) && evFixEntry.parsed.length > 0) {
+        activeGwFixtures = compactFixturesArray(evFixEntry.parsed);
       }
       if (shouldSyncFplFirestore && liveEntry?.parsed) {
         await syncFplCacheDocToFirestore('live', gwNum, compactLiveObj(liveEntry.parsed), 60 * 1000);
       }
+    }
+
+    if (shouldSyncFplFirestore && activeGwFixtures.length > 0) {
+      await syncFplCacheDocToFirestore('fixtures', null, { fixtures: activeGwFixtures }, 60 * 1000);
     }
   } catch {
     // Silent background warm retry next tick

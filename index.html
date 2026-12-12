@@ -1355,8 +1355,6 @@
         const cloudFantasySquads = new Map();
         const cloudFplCache = new Map();
         const fplCacheMeta = new Map(); // cacheId -> { source, syncedAtMs }
-        const lastFplCacheWriteAt = new Map(); // cacheId -> timestamp ms
-        const lastFplCacheSignature = new Map(); // cacheId -> lightweight signature string
         let firestoreQuotaExhausted = false;
         let lastQuotaToastAt = 0;
         let lastFullScheduleHydrateAt = 0;
@@ -2795,12 +2793,17 @@
             }
         }
 
-        async function fetchFirestoreFplCacheDocViaRest(cacheId) {
+        async function fetchFirestoreFplCacheDocViaRest(cacheId, timeoutMs = 3500) {
             if (!cacheId) return null;
+            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
             try {
                 const cfg = FALLBACK_FIREBASE_CONFIG;
                 const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents/leagues/${LEAGUE_ID}/fplCache/${encodeURIComponent(cacheId)}?key=${encodeURIComponent(cfg.apiKey)}`;
-                const res = await fetch(url, { cache: 'no-store' });
+                const res = await fetch(url, {
+                    cache: 'no-store',
+                    ...(controller ? { signal: controller.signal } : {})
+                });
                 if (!res.ok) return null;
                 const json = await res.json();
                 if (!json?.fields) return null;
@@ -2811,6 +2814,8 @@
                 return decoded;
             } catch {
                 return null;
+            } finally {
+                if (timer) clearTimeout(timer);
             }
         }
 
@@ -4205,13 +4210,16 @@
 
         function getFixtureLifecycleStatus(match, nowMs = Date.now()) {
             const meta = liveMatchMeta.get(match.id);
+            const koMs = new Date(match.kickoffISO).getTime();
             if (meta) {
                 if (meta.finished) return 'finished';
                 if (meta.started) return 'live';
+                if (!Number.isNaN(koMs) && nowMs >= koMs && nowMs < koMs + (135 * 60000)) {
+                    return 'live';
+                }
                 return 'upcoming';
             }
             const hasActual = match.actualA !== null && match.actualB !== null;
-            const koMs = new Date(match.kickoffISO).getTime();
             if (hasActual) {
                 if (!Number.isNaN(koMs) && nowMs >= koMs && nowMs < koMs + (125 * 60000)) {
                     return 'live';
@@ -5822,231 +5830,6 @@
             }
         }
 
-        function compactFplBootstrap(boot) {
-            if (!boot || !Array.isArray(boot.teams) || !Array.isArray(boot.events) || !Array.isArray(boot.elements)) return null;
-            return {
-                teams: boot.teams.slice(0, 30).map(t => ({
-                    id: Number(t.id),
-                    code: Number(t.code || 0),
-                    name: String(t.name || ''),
-                    short_name: String(t.short_name || ''),
-                    strength: Number(t.strength || 3)
-                })),
-                events: boot.events.slice(0, 40).map(e => ({
-                    id: Number(e.id),
-                    name: String(e.name || ''),
-                    deadline_time: e.deadline_time || null,
-                    finished: Boolean(e.finished),
-                    is_current: Boolean(e.is_current),
-                    is_next: Boolean(e.is_next)
-                })),
-                elements: boot.elements.slice(0, 1000).map(el => ({
-                    id: Number(el.id),
-                    web_name: String(el.web_name || ''),
-                    first_name: String(el.first_name || ''),
-                    second_name: String(el.second_name || ''),
-                    team: Number(el.team),
-                    team_code: Number(el.team_code || 0),
-                    element_type: Number(el.element_type || 3),
-                    now_cost: Number(el.now_cost || 45),
-                    total_points: Number(el.total_points || 0),
-                    event_points: Number(el.event_points || 0),
-                    minutes: Number(el.minutes || 0),
-                    status: String(el.status || 'a'),
-                    chance_of_playing_next_round: el.chance_of_playing_next_round !== null && el.chance_of_playing_next_round !== undefined
-                        ? Number(el.chance_of_playing_next_round)
-                        : null,
-                    news: String(el.news || ''),
-                    expected_goals: String(el.expected_goals ?? '0'),
-                    expected_assists: String(el.expected_assists ?? '0'),
-                    expected_goal_involvements: String(el.expected_goal_involvements ?? '0'),
-                    expected_goals_conceded: String(el.expected_goals_conceded ?? '0'),
-                    goals_scored: Number(el.goals_scored || 0),
-                    assists: Number(el.assists || 0),
-                    clean_sheets: Number(el.clean_sheets || 0)
-                }))
-            };
-        }
-
-        function compactFplFixtures(fixtures) {
-            if (!Array.isArray(fixtures) || fixtures.length === 0) return null;
-            const statKeep = new Set(['goals_scored', 'own_goals', 'assists', 'bonus', 'bps', 'defensive_contribution']);
-            const compactArr = fixtures.slice(0, 420).map(f => ({
-                id: Number(f.id),
-                event: f.event !== null && f.event !== undefined ? Number(f.event) : null,
-                kickoff_time: f.kickoff_time || null,
-                team_h: Number(f.team_h),
-                team_a: Number(f.team_a),
-                team_h_score: f.team_h_score !== null && f.team_h_score !== undefined ? Number(f.team_h_score) : null,
-                team_a_score: f.team_a_score !== null && f.team_a_score !== undefined ? Number(f.team_a_score) : null,
-                started: Boolean(f.started),
-                finished: Boolean(f.finished),
-                finished_provisional: Boolean(f.finished_provisional),
-                minutes: Number(f.minutes || 0),
-                team_h_difficulty: Number(f.team_h_difficulty || 3),
-                team_a_difficulty: Number(f.team_a_difficulty || 3),
-                stats: (Array.isArray(f.stats) ? f.stats : [])
-                    .filter(s => s && statKeep.has(s.identifier))
-                    .map(s => ({
-                        identifier: String(s.identifier),
-                        h: Array.isArray(s.h) ? s.h.map(x => ({ element: Number(x.element), value: Number(x.value) })) : [],
-                        a: Array.isArray(s.a) ? s.a.map(x => ({ element: Number(x.element), value: Number(x.value) })) : []
-                    }))
-            }));
-            return { fixtures: compactArr };
-        }
-
-        function compactFplLive(liveData) {
-            if (!liveData || !Array.isArray(liveData.elements)) return null;
-            const activeElements = liveData.elements
-                .filter(el => {
-                    const s = el?.stats || {};
-                    return Number(s.minutes || 0) > 0 || Number(s.total_points || 0) !== 0;
-                })
-                .slice(0, 1000)
-                .map(el => {
-                    const s = el.stats || {};
-                    return {
-                        id: Number(el.id),
-                        stats: {
-                            minutes: Number(s.minutes || 0),
-                            total_points: Number(s.total_points || 0),
-                            goals_scored: Number(s.goals_scored || 0),
-                            assists: Number(s.assists || 0),
-                            clean_sheets: Number(s.clean_sheets || 0),
-                            saves: Number(s.saves || 0),
-                            bonus: Number(s.bonus || 0),
-                            bps: Number(s.bps || 0),
-                            defensive_contribution: Number(s.defensive_contribution || 0)
-                        }
-                    };
-                });
-            return { elements: activeElements };
-        }
-
-        function computeFplCacheSignature(kind, compactPayload) {
-            if (!compactPayload) return '';
-            if (kind === 'bootstrap') {
-                const evSig = (compactPayload.events || []).map(e => `${e.id}:${e.finished ? 1 : 0}${e.is_current ? 1 : 0}${e.is_next ? 1 : 0}`).join(',');
-                const ptsSum = (compactPayload.elements || []).reduce((s, el) => s + Number(el.total_points || 0) + Number(el.now_cost || 0), 0);
-                return `b:${evSig}:${ptsSum}`;
-            }
-            if (kind === 'fixtures') {
-                return 'f:' + (compactPayload.fixtures || []).map(f => `${f.id}:${f.started ? 1 : 0}${f.finished ? 1 : 0}${f.finished_provisional ? 1 : 0}:${f.minutes || 0}:${f.team_h_score ?? '-'}-${f.team_a_score ?? '-'}`).join('|');
-            }
-            if (kind === 'live') {
-                return 'l:' + (compactPayload.elements || []).map(el => `${el.id}:${el.stats?.minutes || 0}:${el.stats?.total_points || 0}:${el.stats?.bonus || 0}`).join('|');
-            }
-            return '';
-        }
-
-        async function saveFplCacheToFirestore(kind, eventNum, rawData, { force = false } = {}) {
-            // Any client reaching live FPL API shares compact diffs to Firestore fplCache at most once per minute (safe within free tier) so all Safari/external users stay live in real time.
-            if (firestoreQuotaExhausted || !db || !cloudLeague) return;
-            if (kind === 'fixtures' && eventNum) {
-                const existingAll = cloudFplCache.get('fixtures')?.payload?.fixtures || cachedPlSeasonData?.fixtures;
-                if (Array.isArray(existingAll) && existingAll.length >= 20 && Array.isArray(rawData) && rawData.length > 0) {
-                    const byId = new Map(existingAll.map(f => [Number(f.id), f]));
-                    rawData.forEach(f => byId.set(Number(f.id), f));
-                    rawData = [...byId.values()];
-                } else {
-                    return;
-                }
-            }
-
-            const cacheId = getFplCacheDocId(kind, eventNum);
-            if (!cacheId) return;
-
-            const effectiveCooldown = kind === 'bootstrap'
-                ? (5 * 60 * 1000)
-                : (force ? 45000 : LIVE_AUTO_POLL_MS);
-
-            const now = Date.now();
-            const lastWrite = lastFplCacheWriteAt.get(cacheId) || 0;
-            const existingDoc = cloudFplCache.get(cacheId);
-            const existingSyncedAt = Number(existingDoc?.syncedAtMs || 0);
-            if ((now - lastWrite < effectiveCooldown) || (now - existingSyncedAt < effectiveCooldown)) {
-                return;
-            }
-
-            let compactPayload = null;
-            let gwNumber = null;
-            if (kind === 'bootstrap') {
-                compactPayload = compactFplBootstrap(rawData);
-            } else if (kind === 'fixtures') {
-                compactPayload = compactFplFixtures(rawData);
-            } else if (kind === 'live') {
-                gwNumber = Math.max(1, Math.min(38, Number(eventNum) || 1));
-                compactPayload = compactFplLive(rawData);
-            }
-            if (!compactPayload) return;
-
-            const sig = computeFplCacheSignature(kind, compactPayload);
-            const existingSig = lastFplCacheSignature.get(cacheId) || (existingDoc?.payload ? computeFplCacheSignature(kind, existingDoc.payload) : '');
-            if (sig && existingSig && sig === existingSig) {
-                lastFplCacheWriteAt.set(cacheId, now);
-                lastFplCacheSignature.set(cacheId, sig);
-                return;
-            }
-
-            lastFplCacheWriteAt.set(cacheId, now);
-            lastFplCacheSignature.set(cacheId, sig);
-            const cacheRef = doc(db, 'leagues', LEAGUE_ID, 'fplCache', cacheId);
-            const syncedAtMs = Math.max(now, existingSyncedAt + 1);
-            const uid = getActorUid();
-
-            try {
-                if (existingDoc) {
-                    await updateDoc(cacheRef, {
-                        payload: compactPayload,
-                        syncedAtMs,
-                        updatedByUid: uid,
-                        updatedAt: serverTimestamp()
-                    });
-                    cloudFplCache.set(cacheId, { ...existingDoc, payload: compactPayload, syncedAtMs });
-                } else {
-                    const snap = await getDocFromServer(cacheRef).catch(() => null);
-                    if (snap && snap.exists()) {
-                        const serverData = snap.data();
-                        const serverSynced = Number(serverData?.syncedAtMs || 0);
-                        const serverSig = serverData?.payload ? computeFplCacheSignature(kind, serverData.payload) : '';
-                        cloudFplCache.set(cacheId, serverData);
-                        if ((now - serverSynced < effectiveCooldown) || (sig && serverSig && sig === serverSig)) {
-                            return;
-                        }
-                        const nextSyncedAt = Math.max(syncedAtMs, serverSynced + 1);
-                        await updateDoc(cacheRef, {
-                            payload: compactPayload,
-                            syncedAtMs: nextSyncedAt,
-                            updatedByUid: uid,
-                            updatedAt: serverTimestamp()
-                        });
-                        cloudFplCache.set(cacheId, { ...serverData, payload: compactPayload, syncedAtMs: nextSyncedAt });
-                    } else {
-                        const newDoc = {
-                            kind,
-                            gwNumber,
-                            syncedAtMs,
-                            payload: compactPayload,
-                            isPublicLeague: true,
-                            updatedByUid: uid
-                        };
-                        await setDoc(cacheRef, {
-                            ...newDoc,
-                            createdAt: serverTimestamp(),
-                            updatedAt: serverTimestamp()
-                        });
-                        cloudFplCache.set(cacheId, newDoc);
-                    }
-                }
-            } catch (err) {
-                if (isFirestoreQuotaError(err)) {
-                    markFirestoreQuotaExhausted(`fplCache/${cacheId}`);
-                } else {
-                    console.warn(`FPL cache write skipped (${cacheId}):`, err?.message || err);
-                }
-            }
-        }
 
         function hydrateFromCloudFplCache() {
             const bootDoc = cloudFplCache.get('bootstrap');
@@ -6148,7 +5931,12 @@
             const timer = setTimeout(() => controller.abort(), timeoutMs);
             try {
                 const res = await fetch(url, { ...fetchOptions, signal: controller.signal });
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                if (!res.ok) {
+                    const err = new Error(`HTTP ${res.status}`);
+                    err.status = res.status;
+                    err.isApiMissing = res.status === 404 || res.status === 405;
+                    throw err;
+                }
                 const ct = (res.headers.get('content-type') || '').toLowerCase();
                 if (ct.includes('text/html')) {
                     const err = new Error('Unexpected HTML response instead of JSON');
@@ -6215,7 +6003,7 @@
                         recordMeta('live', syncedAtMs);
                         return { data, source: 'live', syncedAtMs };
                     } catch (localErr) {
-                        if (localErr?.isHtmlFallback) {
+                        if (localErr?.isHtmlFallback || localErr?.isApiMissing) {
                             useDirectFplShirtCdn = true;
                             break;
                         }
@@ -6225,14 +6013,105 @@
                     }
                 }
 
-                // Tier 2: Fast CORS proxy fallback (used only when /api/fpl/* server endpoint is unreachable)
+                // Tier 2 (bootstrap): Zero Firestore reads — go straight to bundled static catalog snapshot
+                if (kind === 'bootstrap') {
+                    try {
+                        const snapBoot = await fetchJsonWithTimeout('/data/fpl-bootstrap.json', 5000);
+                        if (isValidPlApiShape('bootstrap', snapBoot)) {
+                            recordMeta('snapshot', null);
+                            return { data: snapBoot, source: 'snapshot', syncedAtMs: null };
+                        }
+                    } catch {}
+                }
+
+                // Helper to read tiny active-GW Firestore fallback (REST-first for iPhone/PWA speed, timed SDK fallback)
+                const readTinyFirestoreCache = async (targetCacheId) => {
+                    if (!targetCacheId) return null;
+                    let cached = cloudFplCache.get(targetCacheId) || null;
+                    const memAge = cached?.syncedAtMs ? (Date.now() - Number(cached.syncedAtMs)) : Infinity;
+                    if (!cached || memAge > (forceRefresh ? 15000 : 50000)) {
+                        let freshDoc = await fetchFirestoreFplCacheDocViaRest(targetCacheId, 3500);
+                        if (!freshDoc && db) {
+                            try {
+                                const snap = await Promise.race([
+                                    getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'fplCache', targetCacheId)),
+                                    new Promise((_, reject) => setTimeout(() => reject(new Error('fplCache SDK timeout')), 2500))
+                                ]);
+                                if (snap?.exists()) {
+                                    freshDoc = snap.data();
+                                    cloudFplCache.set(targetCacheId, freshDoc);
+                                }
+                            } catch {}
+                        }
+                        if (freshDoc && (!cached || Number(freshDoc.syncedAtMs || 0) >= Number(cached.syncedAtMs || 0))) {
+                            cached = freshDoc;
+                        }
+                    }
+                    return cached;
+                };
+
+                // Tier 2 (full-season fixtures): Static 380-match snapshot + tiny active-GW Firestore overlay (0 extra heavy reads)
+                if (kind === 'fixtures' && !eventNum) {
+                    const [snapRes, activeCacheDoc] = await Promise.all([
+                        fetchJsonWithTimeout('/data/fpl-fixtures.json', 6000).catch(() => null),
+                        readTinyFirestoreCache('fixtures').catch(() => null)
+                    ]);
+                    if (Array.isArray(snapRes) && snapRes.length > 0) {
+                        const byId = new Map(snapRes.map(f => [Number(f.id), f]));
+                        const activeList = Array.isArray(activeCacheDoc?.payload?.fixtures) ? activeCacheDoc.payload.fixtures : [];
+                        activeList.forEach(f => byId.set(Number(f.id), f));
+                        const mergedAll = [...byId.values()];
+                        if (isValidPlApiShape('fixtures', mergedAll)) {
+                            const syncedAtMs = activeList.length > 0 ? (Number(activeCacheDoc?.syncedAtMs || 0) || null) : null;
+                            recordMeta(activeList.length > 0 ? 'cache' : 'snapshot', syncedAtMs);
+                            return { data: mergedAll, source: activeList.length > 0 ? 'cache' : 'snapshot', syncedAtMs };
+                        }
+                    }
+                }
+
+                // Tier 2 (active-GW fixtures or live_gw{N}): Read single tiny active-GW doc (~5-15 KB)
+                const freshWindowMs = 3 * 60 * 1000;
+                let cachedDoc = (kind !== 'bootstrap' && cacheId) ? await readTinyFirestoreCache(cacheId) : null;
+                const extractCacheResult = (docObj) => {
+                    if (!docObj?.payload) return null;
+                    let cachedData = docObj.payload;
+                    if (kind === 'fixtures') {
+                        const allFix = Array.isArray(docObj.payload.fixtures) ? docObj.payload.fixtures : [];
+                        cachedData = eventNum ? allFix.filter(f => Number(f.event) === Number(eventNum)) : allFix;
+                        if (eventNum && cachedData.length === 0) return null;
+                    }
+                    if (!isValidPlApiShape(kind, cachedData)) return null;
+                    const syncedAtMs = Number(docObj.syncedAtMs || 0) || null;
+                    recordMeta('cache', syncedAtMs);
+                    return { data: cachedData, source: 'cache', syncedAtMs };
+                };
+
+                if (cachedDoc) {
+                    const cacheAge = cachedDoc.syncedAtMs ? (Date.now() - Number(cachedDoc.syncedAtMs)) : Infinity;
+                    const freshRes = cacheAge <= freshWindowMs ? extractCacheResult(cachedDoc) : null;
+                    if (freshRes) return freshRes;
+                }
+
+                // If requesting a non-active GW fixtures list not present in tiny active-GW cache, skip proxies -> static snapshot
+                if (kind === 'fixtures' && eventNum && cachedDoc && !extractCacheResult(cachedDoc)) {
+                    try {
+                        const rawSnap = await fetchJsonWithTimeout('/data/fpl-fixtures.json', 5000);
+                        const snapData = Array.isArray(rawSnap) ? rawSnap.filter(f => Number(f.event) === Number(eventNum)) : [];
+                        if (isValidPlApiShape('fixtures', snapData)) {
+                            recordMeta('snapshot', null);
+                            return { data: snapData, source: 'snapshot', syncedAtMs: null };
+                        }
+                    } catch {}
+                }
+
+                // Tier 3: Fast CORS proxy fallback (only when server /api/fpl/* is unreachable and active-GW cache is missing or stale)
                 const proxyConfigs = [
                     { url: `https://api.allorigins.win/raw?url=${encodeURIComponent(upstreamUrl)}`, wrapped: false },
                     { url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(upstreamUrl)}`, wrapped: false }
                 ];
                 try {
                     const data = await Promise.any(proxyConfigs.map(async (proxy) => {
-                        const resJson = await fetchJsonWithTimeout(proxy.url, 6000, { cache: 'no-store' });
+                        const resJson = await fetchJsonWithTimeout(proxy.url, 2500, { cache: 'no-store' });
                         const parsed = proxy.wrapped ? JSON.parse(resJson?.contents || 'null') : resJson;
                         if (!isValidPlApiShape(kind, parsed)) throw new Error('Invalid proxy FPL payload');
                         return parsed;
@@ -6241,43 +6120,12 @@
                     recordMeta('live', syncedAtMs);
                     return { data, source: 'live', syncedAtMs };
                 } catch {
-                    // Fall through fast to Tier 3 Shared Firestore Live Cache
+                    // Fall back to older Firestore fplCache doc if present before Tier 4 static snapshot
                 }
 
-                // Tier 3: Shared Firestore Live Cache (SDK server read OR direct Firestore REST read for Safari/PWA)
-                if (cacheId) {
-                    let cachedDoc = cloudFplCache.get(cacheId) || null;
-                    const cachedAge = cachedDoc?.syncedAtMs ? (Date.now() - Number(cachedDoc.syncedAtMs)) : Infinity;
-                    if (!cachedDoc || forceRefresh || cachedAge > 55000) {
-                        let freshDoc = null;
-                        if (db) {
-                            try {
-                                const snap = await getDocFromServer(doc(db, 'leagues', LEAGUE_ID, 'fplCache', cacheId));
-                                if (snap.exists()) {
-                                    freshDoc = snap.data();
-                                    cloudFplCache.set(cacheId, freshDoc);
-                                }
-                            } catch {}
-                        }
-                        if (!freshDoc) {
-                            freshDoc = await fetchFirestoreFplCacheDocViaRest(cacheId);
-                        }
-                        if (freshDoc && (!cachedDoc || Number(freshDoc.syncedAtMs || 0) >= Number(cachedDoc.syncedAtMs || 0))) {
-                            cachedDoc = freshDoc;
-                        }
-                    }
-                    if (cachedDoc?.payload) {
-                        let cachedData = cachedDoc.payload;
-                        if (kind === 'fixtures') {
-                            const allFix = Array.isArray(cachedDoc.payload.fixtures) ? cachedDoc.payload.fixtures : [];
-                            cachedData = eventNum ? allFix.filter(f => Number(f.event) === Number(eventNum)) : allFix;
-                        }
-                        if (isValidPlApiShape(kind, cachedData)) {
-                            const syncedAtMs = Number(cachedDoc.syncedAtMs || 0) || null;
-                            recordMeta('cache', syncedAtMs);
-                            return { data: cachedData, source: 'cache', syncedAtMs };
-                        }
-                    }
+                if (cachedDoc) {
+                    const staleRes = extractCacheResult(cachedDoc);
+                    if (staleRes) return staleRes;
                 }
 
                 // Tier 4: Bundled Static Fallback JSONs
